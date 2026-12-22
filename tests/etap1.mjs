@@ -58,7 +58,7 @@ await page.screenshot({ path: `${OUT}/01-pusto.png` });
 
 // Książka i import
 await button(page, 'Nowa książka').click();
-await page.getByLabel('Tytuł książki').fill('Współtworzenie zmiany');
+await page.getByLabel('Tytuł książki').fill('Przykładowa książka');
 check('nowa książka domyślnie: dwie strony na zdjęciu', await page.getByLabel('Dwie strony').isChecked());
 await page.screenshot({ path: `${OUT}/02-nowa.png` });
 await page.getByLabel('Jedna strona').check();

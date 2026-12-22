@@ -32,6 +32,14 @@ export class Camera {
     return this.stream?.getVideoTracks()[0]?.readyState === 'live' && this.video.videoWidth > 0;
   }
 
+  /** Wymiary zdjęcia, jakie faktycznie dostaniemy: z matrycy albo z klatki podglądu. */
+  get shotSize(): { width: number; height: number } {
+    if (this.takesPhotos && this.photoSettings.imageWidth && this.photoSettings.imageHeight) {
+      return { width: this.photoSettings.imageWidth, height: this.photoSettings.imageHeight };
+    }
+    return { width: this.video.videoWidth, height: this.video.videoHeight };
+  }
+
   /** Czy zdjęcia idą z matrycy aparatu, a nie z klatki podglądu. */
   get takesPhotos(): boolean {
     return this.capture !== null && this.photoFailures < 2;
@@ -45,15 +53,32 @@ export class Camera {
     const ImageCaptureClass = (window as { ImageCapture?: ImageCaptureConstructor }).ImageCapture;
     const photos = fullPhoto && ImageCaptureClass !== undefined;
     // Gdy zdjęcie robi matryca, podgląd może być mniejszy: telefon mniej się grzeje.
-    const size = photos ? { width: { ideal: 1920 }, height: { ideal: 1440 } } : { width: { ideal: 4096 }, height: { ideal: 3072 } };
-    try {
-      this.stream = await navigator.mediaDevices.getUserMedia({
-        audio: false,
-        video: { facingMode: { ideal: 'environment' }, ...size },
-      });
-    } catch (error) {
-      throw new Error(explain(error));
+    // Gdy zdjęciem jest klatka podglądu (iPhone, iPad), od rozmiaru klatki zależy ostrość liter,
+    // więc prosimy kolejno o największe rozmiary. Samo `ideal` Safari często zbywa klatką 1920 × 1080.
+    const sizes: MediaTrackConstraints[] = photos
+      ? [{ width: { ideal: 1920 }, height: { ideal: 1440 } }]
+      : [
+          { width: { min: 3800, ideal: 4032 }, height: { min: 2100, ideal: 3024 } },
+          { width: { min: 3000, ideal: 3264 }, height: { min: 1700, ideal: 2448 } },
+          { width: { min: 2500, ideal: 2592 }, height: { min: 1400, ideal: 1944 } },
+          { width: { ideal: 4096 }, height: { ideal: 3072 } },
+        ];
+    let lastError: unknown = null;
+    for (const size of sizes) {
+      try {
+        this.stream = await navigator.mediaDevices.getUserMedia({
+          audio: false,
+          video: { facingMode: { ideal: 'environment' }, ...size },
+        });
+        break;
+      } catch (error) {
+        lastError = error;
+        const name = (error as { name?: string }).name;
+        // Tylko „za duży rozmiar” próbujemy dalej; brak zgody czy brak aparatu zgłaszamy od razu.
+        if (name !== 'OverconstrainedError' && name !== 'ConstraintNotSatisfiedError') break;
+      }
     }
+    if (!this.stream) throw new Error(explain(lastError));
     const track = this.stream.getVideoTracks()[0]!;
     const capabilities = (track.getCapabilities?.() ?? {}) as Capabilities;
     this.hasTorch = capabilities.torch === true;

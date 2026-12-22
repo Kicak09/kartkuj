@@ -78,7 +78,21 @@ export function studioView(bookId: string, startPage: string | null, go: (hash: 
   const deskew = check('Wyrównaj przechył wierszy', (on) => void change({ deskew: on }));
   const unbend = check('Prostuj wiersze wygięte przy grzbiecie', (on) => void change({ unbend: on }));
   const cornersNote = h('p', {});
-  const longEdge = slider({ label: 'Dłuższy bok strony', min: 1200, max: 2600, step: 100, unit: ' px' }, (value) => void changeOutput({ longEdge: value }));
+  const longEdge = slider({ label: 'Dłuższy bok strony', min: 1200, max: 3200, step: 100, unit: ' px' }, (value) => void changeOutput({ longEdge: value }));
+  const outputPresets: Array<{ label: string; hint: string; output: Output }> = [
+    { label: 'Lekki', hint: 'dla modelu językowego, 1400 px', output: { longEdge: 1400, quality: 60 } },
+    { label: 'Do OCR', hint: 'drobny druk i przypisy, 2200 px', output: { longEdge: 2200, quality: 78 } },
+    { label: 'Najlepszy', hint: 'archiwum, 3200 px', output: { longEdge: 3200, quality: 85 } },
+  ];
+  const outputButtons = outputPresets.map(({ label, hint, output }) =>
+    h(
+      'button',
+      { type: 'button', class: 'preset', onclick: () => void changeOutput({ ...output }) },
+      h('strong', {}, label),
+      h('small', {}, hint),
+    ),
+  );
+  const sourceNote = h('p', {});
   const quality = slider({ label: 'Jakość JPEG', min: 50, max: 85, step: 1 }, (value) => void changeOutput({ quality: value }));
 
   const section = (tab: Tab, label: string, ...children: Array<Node | false>): HTMLElement =>
@@ -108,7 +122,7 @@ export function studioView(bookId: string, startPage: string | null, go: (hash: 
         cornersNote,
         h('button', { type: 'button', class: 'button quiet', onclick: () => void corners() }, 'Popraw rogi i grzbiet tego zdjęcia'),
       ),
-      section('file', 'Plik', longEdge.element, quality.element, estimate, h('p', {}, 'Rozmiar i jakość dotyczą zawsze całej książki.')),
+      section('file', 'Plik', ...outputButtons, longEdge.element, quality.element, sourceNote, estimate, h('p', {}, 'Rozmiar i jakość dotyczą zawsze całej książki.')),
     ),
   );
 
@@ -178,6 +192,7 @@ export function studioView(bookId: string, startPage: string | null, go: (hash: 
     const output = { ...book.output, ...part };
     book.output = output;
     save(() => updateBook(bookId, { output }));
+    renderControls();
     schedule();
   }
 
@@ -256,6 +271,17 @@ export function studioView(bookId: string, startPage: string | null, go: (hash: 
     cornersNote.textContent = target.outline ? 'Rogi tego zdjęcia są ustawione ręcznie.' : 'Rogi są wykrywane automatycznie.';
     longEdge.set(book.output.longEdge);
     quality.set(book.output.quality);
+    outputButtons.forEach((button, i) => {
+      const { output } = outputPresets[i]!;
+      button.setAttribute('aria-pressed', String(output.longEdge === book!.output.longEdge && output.quality === book!.output.quality));
+    });
+    // Na rozkładówce wysokość strony to krótszy bok zdjęcia.
+    const source = isSpread(target) ? Math.min(target.width, target.height) : Math.max(target.width, target.height);
+    sourceNote.className = source < book.output.longEdge ? 'warning' : '';
+    sourceNote.textContent =
+      source < book.output.longEdge
+        ? `To zdjęcie ma ok. ${source} px na dłuższym boku strony. Większy rozmiar nie doda szczegółów, tylko zwiększy plik.`
+        : `To zdjęcie ma ok. ${source} px na dłuższym boku strony.`;
 
     const index = pages.indexOf(target);
     const numbers = numberPages(pages);

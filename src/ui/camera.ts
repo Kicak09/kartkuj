@@ -18,6 +18,8 @@ import { h, iconButton, tool } from './dom';
 import { toast } from './toast';
 import type { View } from './view';
 
+/** Wysokość strony w pikselach, od której drobny druk dobrze się odczytuje. */
+const MIN_PAGE_EDGE = 1600;
 const ANALYSIS_EDGE = 640;
 const CROP = 256;
 const FRAME_GAP_MS = 110;
@@ -140,6 +142,7 @@ export function cameraView(bookId: string, go: (hash: string, replace?: boolean)
       await camera.start(calibration.fullPhoto);
       if (!alive) return camera.stop();
       torchButton.hidden = !camera.hasTorch;
+      warnResolution();
       restart();
       void loop();
     } catch (error) {
@@ -150,6 +153,25 @@ export function cameraView(bookId: string, go: (hash: string, replace?: boolean)
         h('button', { type: 'button', class: 'button quiet', onclick: () => go(base) }, 'Wróć i dodaj zdjęcia z galerii'),
       );
     }
+  }
+
+  /** Ostrzega, gdy aparat daje za mało pikseli na stronę, żeby drobny druk dobrze się odczytał. */
+  function warnResolution(): void {
+    if (!book) return;
+    const { width, height } = camera.shotSize;
+    if (!width || !height) return;
+    const long = Math.max(width, height);
+    const short = Math.min(width, height);
+    // Kartka zajmuje zwykle ok. 85% kadru; na rozkładówce strona ma wysokość krótszego boku.
+    const page = Math.round((book.capture === 'spread' ? short : long) * 0.85);
+    if (page >= MIN_PAGE_EDGE) return;
+    const advice =
+      book.capture === 'spread'
+        ? 'Fotografuj po jednej stronie albo dodaj zdjęcia zrobione aparatem systemowym (Dodaj z galerii).'
+        : 'Dodaj zdjęcia zrobione aparatem systemowym (Dodaj z galerii): mają kilka razy więcej pikseli.';
+    toast(`Aparat w przeglądarce daje tylko ${width} × ${height} px, więc strona wyjdzie na ok. ${page} px wysokości. Drobne litery mogą się źle odczytać. ${advice}`, {
+      sticky: true,
+    });
   }
 
   /** Po zmianie trybu, obrotu lub po powtórzeniu zaczynamy szukać strony od nowa. */

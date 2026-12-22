@@ -3,7 +3,7 @@ import type { Split } from './export/plan';
 import type { Filters, Output } from './imaging/filters';
 import type { Outline } from './imaging/geometry';
 
-export type QualityId = 'light' | 'standard' | 'high';
+export type QualityId = 'light' | 'standard' | 'high' | 'max';
 export type Rotation = 0 | 90 | 180 | 270;
 /** Co fotografujemy: jedną stronę czy całą rozkładówkę. */
 export type CaptureMode = 'spread' | 'single';

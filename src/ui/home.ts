@@ -18,7 +18,7 @@ export function homeView(go: (hash: string) => void): View {
   const hint = h('div', { class: 'hint-slot' });
 
   const newBook = async (): Promise<void> => {
-    const fields = bookFields({ title: '', capture: readCapture(), quality: 'standard' });
+    const fields = bookFields({ title: '', capture: readCapture(), quality: 'high' });
     const values = await ask({ title: 'Nowa książka', body: fields.nodes, confirm: 'Utwórz książkę', read: fields.read });
     if (!values) return;
     const book = await createBook(values.title, values.quality, values.capture);

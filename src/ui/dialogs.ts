@@ -118,7 +118,7 @@ export function bookFields(initial: BookSettings): { nodes: Node[]; read: () => 
     maxLength: 150,
     autocomplete: 'off',
     pattern: '.*\\S.*',
-    placeholder: 'np. Współtworzenie zmiany',
+    placeholder: 'np. Tytuł książki',
   });
   const capture = choices('Na nowych zdjęciach są', 'capture', CAPTURE, initial.capture);
   const quality = choices(

@@ -32,7 +32,7 @@ const get = async (trigger) => {
 
 await page.goto('http://localhost:4197/');
 await button('Nowa książka').click();
-await page.getByLabel('Tytuł książki').fill('Współtworzenie zmiany: źródła/łąki?');
+await page.getByLabel('Tytuł książki').fill('Przykładowa książka: źródła/łąki?');
 await button('Utwórz książkę').click();
 const files = readdirSync(process.env.ZDJECIA).filter((f) => f.endsWith('.jpg')).map((f) => join(process.env.ZDJECIA, f));
 await page.setInputFiles('input[type=file]', files);
@@ -107,19 +107,19 @@ check('po przygotowaniu przycisk znika', !(await page.locator('.export-section .
 console.log(`   przygotowanie: ${Math.round((Date.now() - t) / files.length)} ms/zdjęcie`);
 const names = () => page.locator('.part .file-name').allInnerTexts();
 await page.getByLabel('Cała książka w jednym pliku').check();
-check('całość: nazwa bez znaków zabronionych', (await names()).join() === 'Współtworzenie zmiany źródła łąki.pdf', (await names()).join());
+check('całość: nazwa bez znaków zabronionych', (await names()).join() === 'Przykładowa książka źródła łąki.pdf', (await names()).join());
 const whole = await get(() => button('Pobierz').click());
 check('całość: poprawny PDF ze wszystkimi stronami', whole.pdf.getPageCount() === total, `${total} stron, ${Math.round(whole.bytes.length / 1000)} KB, tytuł "${whole.pdf.getTitle()}"`);
 
 await page.getByLabel('Równe części').check();
 await page.waitForTimeout(100);
 check('równe części: ułamek w aplikacji', (await page.locator('.part h3').allInnerTexts())[0].endsWith('— część 1/3'));
-check('równe części: nazwy', (await names())[2] === 'Współtworzenie zmiany źródła łąki (3 z 3).pdf', (await names())[2]);
+check('równe części: nazwy', (await names())[2] === 'Przykładowa książka źródła łąki (3 z 3).pdf', (await names())[2]);
 await button('_1-3').click();
-check('nazwy z kreską', (await names())[0] === 'Współtworzenie zmiany źródła łąki_1-3.pdf');
+check('nazwy z kreską', (await names())[0] === 'Przykładowa książka źródła łąki_1-3.pdf');
 await page.getByLabel('Dodaj zakres stron w nazwie').check();
 await page.getByLabel('Usuń polskie znaki z nazwy pliku').check();
-check('ASCII i zakres', (await names())[0] === `Wspoltworzenie_zmiany_zrodla_laki_1-3_s001-${String(Math.round(total / 3)).padStart(3, '0')}.pdf`, (await names())[0]);
+check('ASCII i zakres', (await names())[0] === `Przykladowa_ksiazka_zrodla_laki_1-3_s001-${String(Math.round(total / 3)).padStart(3, '0')}.pdf`, (await names())[0]);
 
 await page.getByLabel('Limit stron na plik').check();
 await page.getByLabel('Własny limit stron').fill('2');
