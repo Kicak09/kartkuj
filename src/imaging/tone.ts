@@ -122,17 +122,31 @@ function soften(grid: Float32Array, columns: number, rows: number): Float32Array
 /**
  * Wybiela ciemne resztki blatu i cienia, które stykają się z brzegiem strony.
  * Druk nie dotyka brzegu, więc zostaje; duża ciemna plama to ilustracja na spad i też zostaje.
+ *
+ * Wypełnianie idzie tylko po szerokich ciemnych plamach: maska ciemnych pikseli jest najpierw
+ * „otwierana” (erozja, potem dylatacja) oknem szerszym niż kreska litery. Dzięki temu litery leżące
+ * w cieniu grzbietu albo stykające się z nim nie są wybielane razem z cieniem.
  */
 function cleanBorder({ data, width, height, channels }: Raster): void {
   const deepX = Math.round(width * 0.08);
   const deepY = Math.round(height * 0.08);
+  const g = channels === 3 ? 1 : 0;
+  const inBand = (x: number, y: number): boolean => Math.min(x, width - 1 - x) <= deepX || Math.min(y, height - 1 - y) <= deepY;
+  // Maska ciemnych pikseli w pasie przy brzegu.
+  const dark = new Uint8Array(width * height);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      if (inBand(x, y) && data[(y * width + x) * channels + g]! < 226) dark[y * width + x] = 1;
+    }
+  }
+  // Promień większy niż połowa grubości kreski druku.
+  const radius = Math.max(2, Math.round(Math.max(width, height) / 450));
+  const wide = dilate(erode(dark, width, height, radius), width, height, radius);
   const reached = new Uint8Array(width * height);
   const queue: number[] = [];
   const visit = (x: number, y: number): void => {
     const i = y * width + x;
-    if (reached[i]) return;
-    if (Math.min(x, width - 1 - x) > deepX && Math.min(y, height - 1 - y) > deepY) return;
-    if (data[i * channels + (channels === 3 ? 1 : 0)]! >= 226) return;
+    if (reached[i] || !wide[i]) return;
     reached[i] = 1;
     queue.push(i);
   };
@@ -149,12 +163,73 @@ function cleanBorder({ data, width, height, channels }: Raster): void {
     if (y > 0) visit(x, y - 1);
     if (y < height - 1) visit(x, y + 1);
   }
+  // Druk w cieniu jest wyraźnie ciemniejszy od papieru wokół siebie: taki piksel zostaje.
+  const paper = localMax(data, width, height, channels, g, radius * 3);
+  const isInk = (j: number): boolean => data[j * channels + g]! < paper[j]! * 0.62;
   for (const i of queue) {
-    // Piksel zapasu w bok zbiera rozmytą obwódkę.
+    // Piksel zapasu w bok zbiera rozmytą obwódkę cienia.
     for (const j of [i - 1, i, i + 1]) {
-      if (j >= 0 && j < reached.length) data.fill(255, j * channels, (j + 1) * channels);
+      if (j >= 0 && j < reached.length && (j === i || wide[j]) && !isInk(j)) data.fill(255, j * channels, (j + 1) * channels);
     }
   }
+}
+
+/** Najjaśniejsza wartość w kwadratowym oknie: przybliżenie jasności papieru wokół piksela. */
+function localMax(data: Uint8ClampedArray, width: number, height: number, channels: number, g: number, r: number): Uint8Array {
+  const src = new Uint8Array(width * height);
+  for (let i = 0; i < src.length; i++) src[i] = data[i * channels + g]!;
+  const pass = (a: Uint8Array, horizontal: boolean): Uint8Array => {
+    const out = new Uint8Array(a.length);
+    const lines = horizontal ? height : width;
+    const length = horizontal ? width : height;
+    for (let line = 0; line < lines; line++) {
+      for (let k = 0; k < length; k++) {
+        let m = 0;
+        for (let d = Math.max(0, k - r); d <= Math.min(length - 1, k + r); d++) {
+          const v = a[horizontal ? line * width + d : d * width + line]!;
+          if (v > m) m = v;
+        }
+        out[horizontal ? line * width + k : k * width + line] = m;
+      }
+    }
+    return out;
+  };
+  return pass(pass(src, true), false);
+}
+
+/** Minimum w kwadratowym oknie (osobno w poziomie i w pionie). */
+function erode(mask: Uint8Array, width: number, height: number, r: number): Uint8Array {
+  return morph(mask, width, height, r, 1);
+}
+
+/** Maksimum w kwadratowym oknie. */
+function dilate(mask: Uint8Array, width: number, height: number, r: number): Uint8Array {
+  return morph(mask, width, height, r, 0);
+}
+
+/** `keepAll` = 1: erozja (piksel zostaje, gdy całe okno jest ustawione), 0: dylatacja. */
+function morph(mask: Uint8Array, width: number, height: number, r: number, keepAll: 0 | 1): Uint8Array {
+  const pass = (src: Uint8Array, horizontal: boolean): Uint8Array => {
+    const out = new Uint8Array(src.length);
+    const lines = horizontal ? height : width;
+    const length = horizontal ? width : height;
+    const at = (line: number, k: number): number => (horizontal ? line * width + k : k * width + line);
+    for (let line = 0; line < lines; line++) {
+      // Liczba ustawionych pikseli w oknie [k-r, k+r], liczona przesuwnie.
+      let sum = 0;
+      for (let k = 0; k <= Math.min(r, length - 1); k++) sum += src[at(line, k)]!;
+      for (let k = 0; k < length; k++) {
+        const lo = Math.max(0, k - r);
+        const hi = Math.min(length - 1, k + r);
+        const size = hi - lo + 1;
+        out[at(line, k)] = keepAll ? (sum === size ? 1 : 0) : sum > 0 ? 1 : 0;
+        if (k + r + 1 < length) sum += src[at(line, k + r + 1)]!;
+        if (k - r >= 0) sum -= src[at(line, k - r)]!;
+      }
+    }
+    return out;
+  };
+  return pass(pass(mask, true), false);
 }
 
 /** Uśrednia tylko z podobnymi sąsiadami: ziarno znika, krawędzie liter zostają. */
