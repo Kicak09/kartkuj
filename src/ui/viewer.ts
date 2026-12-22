@@ -11,6 +11,7 @@ interface ViewerEvents {
   move(): void;
   rotate(): void;
   setSpread(on: boolean): void;
+  filters(): void;
   trash(): void;
 }
 
@@ -50,6 +51,7 @@ export class PageViewer {
         { class: 'bar' },
         iconButton('close', 'Zamknij podgląd', events.close, 'viewer-close'),
         h('div', { class: 'bar-title' }, this.heading, this.details),
+        iconButton('filters', 'Filtry i kształt tej strony', events.filters),
         this.zoomButton,
       ),
       h('div', { class: 'stage-frame' }, this.stage, this.previous, this.following),

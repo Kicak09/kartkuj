@@ -1,6 +1,11 @@
-# Kartkuj – etap 1 z 4
+# Kartkuj
 
-PWA do fotografowania grubych książek. Działa bez internetu i bez serwera: zdjęcia zostają na urządzeniu.
+PWA do szybkiego fotografowania grubych książek i robienia z nich lekkich PDF-ów gotowych do OCR-u w modelu językowym.
+Działa bez internetu i bez serwera: zdjęcia zostają na urządzeniu.
+
+1. **Aparat** sam robi zdjęcie, gdy strona leży nieruchomo, jest ostra i dobrze oświetlona, a potem czeka na przewrócenie kartki.
+2. **Filtry** prostują kartkę, rozcinają rozkładówkę, wyrównują wiersze i czyszczą tło. Zapisane zdjęcie się nie zmienia.
+3. **PDF** powstaje w całości albo w częściach: według stron, megabajtów, równych części lub ręcznych cięć.
 
 ## Uruchomienie
 
@@ -11,7 +16,9 @@ npm ci
 npm run dev        # praca na komputerze: http://localhost:5173
 npm run build      # typy + gotowa strona w katalogu dist/
 npm run preview    # podgląd zbudowanej wersji razem z trybem offline
-npm test           # testy w Chrome na zbudowanej wersji (najpierw npm run build)
+npm test           # galeria, zapis i tryb offline, w Chrome na zbudowanej wersji
+ZDJECIA=/katalog node tests/eksport.mjs         # filtry, eksport i cięcie PDF
+KAMERA=/film.mjpeg node tests/aparat.mjs        # aparat, z filmem zamiast kamery
 ```
 
 ## Adres dla telefonu i iPada
@@ -30,21 +37,25 @@ Repozytorium zawiera tylko kod aplikacji. Zdjęcia i książki nie opuszczają u
 
 | Plik | Zadanie |
 | --- | --- |
-| `src/db.ts` | IndexedDB: książki, metadane zdjęć, obrazy i miniatury w osobnych magazynach, kolejność, kosz |
-| `src/spread.ts` | rozkładówki: jedno zdjęcie = dwie strony, numeracja, większy master |
-| `src/imaging/worker.ts` | Web Worker: dekodowanie, orientacja EXIF, skalowanie, JPEG o zadanej wadze |
-| `src/imaging/client.ts` | kolejka do Workera i ścieżka zapasowa na zwykłym canvasie |
-| `src/import.ts`, `src/job.ts` | dodawanie zdjęć po jednym, działa też po wyjściu z książki |
-| `src/ui/grid.ts` | galeria rysująca tylko widoczne wiersze |
-| `src/ui/book.ts`, `viewer.ts`, `home.ts` | widoki książki, podglądu i stosu książek |
-| `src/resume.ts` | powrót do ostatniej książki i miejsca |
+| `src/db.ts` | IndexedDB: książki, zdjęcia, miniatury, strony gotowe do eksportu, kolejność, kosz |
+| `src/camera.ts` | strumień aparatu, `ImageCapture.takePhoto()` lub klatka wideo |
+| `src/vision/detect.ts` | wykrywanie rogów kartki i linii grzbietu |
+| `src/vision/lines.ts` | przechył i wygięcie wierszy tekstu |
+| `src/vision/frame.ts` | pomiary klatki: ruch, ostrość, odblask, dłoń, odcisk strony |
+| `src/vision/autocapture.ts` | pięciostanowy automat i progi bramek |
+| `src/imaging/geometry.ts` | perspektywa, przechył, łuk i przycięcie jednym próbkowaniem |
+| `src/imaging/tone.ts` | tło, odszumianie, biel i czerń, kontrast, wyostrzenie, Sauvola |
+| `src/imaging/filters.ts` | pięć presetów i zakresy suwaków |
+| `src/imaging/worker.ts`, `client.ts` | przetwarzanie w Web Workerze, ze ścieżką zapasową na wątku głównym |
+| `src/export/plan.ts`, `names.ts` | podział na części i nazwy plików |
+| `src/export/pdf.ts` | składanie PDF-a z gotowych JPEG-ów, bez wczytywania ich do RAM-u |
+| `src/export/split.worker.ts` | dzielenie gotowego PDF-a (`pdf-lib`) |
+| `src/ui/` | ekrany |
 | `sw/sw.js`, `vite.config.ts` | Service Worker; listę plików i wersję wpisuje build |
 
-## Model danych
+## Zasady danych
 
-- **books**: tytuł, tryb zdjęć, jakość, liczniki (liczą strony książki, nie zdjęcia), znacznik trwającego dodawania
-- **pages**: metadane zdjęcia: `order`, `rotation`, `layout` (`auto` / `spread` / `single`), wymiary, waga
-- **masters** / **thumbs**: obrazy pod tym samym `id`
-
-Obrazu nic nie zmienia po zapisie. Obrót, podział i (od etapu 3) filtry to opis, z którego dopiero podgląd i eksport tworzą wynik.
-Zapis zdjęcia, metadanych i liczników to jedna transakcja: przerwana nie zostawia po sobie połowy strony.
+- Zdjęcie po zapisie nigdy się nie zmienia. Obrót, podział, rogi i filtry to opis, z którego podgląd i eksport tworzą wynik.
+- Zapis zdjęcia, metadanych i liczników to jedna transakcja: przerwana nie zostawia po sobie połowy strony.
+- Liczniki książki liczą strony, nie zdjęcia: rozkładówka to dwie.
+- Strony przygotowane do eksportu mają skrót ustawień. Po zmianie filtrów powstają od nowa tylko te, których zmiana dotyczy.

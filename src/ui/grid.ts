@@ -134,6 +134,10 @@ export class PageGrid {
     this.applyPending();
   }
 
+  topIndex(): number {
+    return this.firstVisible();
+  }
+
   private firstVisible(): number {
     return Math.min(
       Math.max(0, this.pages.length - 1),
@@ -234,6 +238,8 @@ export class PageGrid {
     cell.classList.toggle('current', page.id === this.current);
     cell.dataset.rotation = String(page.rotation);
     cell.dataset.index = String(index);
+    cell.classList.toggle('starts-part', (page.cuts & 1) !== 0 && index > 0);
+    cell.classList.toggle('own-filters', page.filters !== null);
     const label = numbersText(this.numbers[index]!);
     cell.setAttribute('aria-label', label.includes('–') ? `Strony ${label}` : `Strona ${label}`);
     if (this.selecting) cell.setAttribute('aria-pressed', String(chosen));

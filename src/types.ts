@@ -1,3 +1,8 @@
+import type { Naming } from './export/names';
+import type { Split } from './export/plan';
+import type { Filters, Output } from './imaging/filters';
+import type { Outline } from './imaging/geometry';
+
 export type QualityId = 'light' | 'standard' | 'high';
 export type Rotation = 0 | 90 | 180 | 270;
 /** Co fotografujemy: jedną stronę czy całą rozkładówkę. */
@@ -33,6 +38,12 @@ export interface Book {
   trashCount: number;
   trashBytes: number;
   importing: ImportMark | null;
+  filters: Filters;
+  output: Output;
+  split: Split;
+  naming: Naming;
+  /** Części oznaczone jako wysłane do modelu, zapisane jako zakresy stron "1-30". */
+  sent: string[];
 }
 
 export type Shelf = 'live' | 'trash';
@@ -52,6 +63,26 @@ export interface PageMeta {
   rotation: Rotation;
   layout: PageLayout;
   sourceName: string;
+  /** Ręcznie poprawione rogi i grzbiet; null = wykrywaj automatycznie. */
+  outline: Outline | null;
+  /** Ustawienia filtrów tylko dla tego zdjęcia; null = jak cała książka. */
+  filters: Filters | null;
+  /** Nowa część PDF-a: 1 = od pierwszej strony zdjęcia, 2 = od prawej strony rozkładówki, 3 = obie. */
+  cuts: number;
+}
+
+/** Gotowa, przefiltrowana strona zapisana na czas eksportu. */
+export interface RenderInfo {
+  /** `${pageId}:${side}` */
+  id: string;
+  bookId: string;
+  pageId: string;
+  side: 0 | 1;
+  /** Skrót ustawień, z którymi powstała. */
+  key: string;
+  bytes: number;
+  width: number;
+  height: number;
 }
 
 export interface ProcessedImage {

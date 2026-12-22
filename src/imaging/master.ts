@@ -11,8 +11,8 @@ export interface CanvasKit {
 
 const THUMB_EDGE = 420;
 
-function context(canvas: AnyCanvas): Context {
-  const ctx = canvas.getContext('2d', { alpha: false }) as Context | null;
+export function context(canvas: AnyCanvas, reading = false): Context {
+  const ctx = canvas.getContext('2d', { alpha: false, willReadFrequently: reading }) as Context | null;
   if (!ctx) throw new Error('Za mało pamięci na przetworzenie zdjęcia.');
   ctx.fillStyle = '#fff';
   ctx.fillRect(0, 0, canvas.width, canvas.height);

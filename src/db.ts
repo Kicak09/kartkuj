@@ -1,3 +1,8 @@
+import { DEFAULT_NAMING } from './export/names';
+import { DEFAULT_SPLIT } from './export/plan';
+import { DEFAULT_OUTPUT, PRESETS, type Filters } from './imaging/filters';
+import type { Outline } from './imaging/geometry';
+import type { PageImage } from './imaging/tasks';
 import { pagesOn } from './spread';
 import type {
   Book,
@@ -6,16 +11,18 @@ import type {
   PageMeta,
   ProcessedImage,
   QualityId,
+  RenderInfo,
   Rotation,
   Shelf,
 } from './types';
 import { newId } from './util';
 
 const DB_NAME = 'kartkuj';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const ORDER_STEP = 1024;
 
-type StoreName = 'books' | 'pages' | 'masters' | 'thumbs';
+type StoreName = 'books' | 'pages' | 'masters' | 'thumbs' | 'renders' | 'renderInfo';
+const ALL: StoreName[] = ['books', 'pages', 'masters', 'thumbs', 'renders', 'renderInfo'];
 /** Blob w normalnych warunkach; ArrayBuffer tam, gdzie WebKit nie potrafi zapisać Bloba (np. tryb prywatny). */
 type StoredImage = Blob | { buffer: ArrayBuffer; type: string };
 
@@ -25,13 +32,19 @@ let storeAsBuffers = false;
 function open(): Promise<IDBDatabase> {
   connection ??= new Promise<IDBDatabase>((resolve, reject) => {
     const request = indexedDB.open(DB_NAME, DB_VERSION);
-    request.onupgradeneeded = () => {
+    request.onupgradeneeded = ({ oldVersion }) => {
       const db = request.result;
-      db.createObjectStore('books', { keyPath: 'id' });
-      const pages = db.createObjectStore('pages', { keyPath: 'id' });
-      pages.createIndex('byPosition', ['bookId', 'shelf', 'order']);
-      db.createObjectStore('masters');
-      db.createObjectStore('thumbs');
+      if (oldVersion < 1) {
+        db.createObjectStore('books', { keyPath: 'id' });
+        const pages = db.createObjectStore('pages', { keyPath: 'id' });
+        pages.createIndex('byPosition', ['bookId', 'shelf', 'order']);
+        db.createObjectStore('masters');
+        db.createObjectStore('thumbs');
+      }
+      if (oldVersion < 2) {
+        db.createObjectStore('renders');
+        db.createObjectStore('renderInfo', { keyPath: 'id' }).createIndex('byBook', 'bookId');
+      }
     };
     request.onsuccess = () => {
       const db = request.result;
@@ -101,16 +114,33 @@ async function run<T>(
   }
 }
 
+/** Książki i strony zapisane przez starszą wersję aplikacji dostają brakujące pola przy odczycie. */
+const BOOK_DEFAULTS = {
+  importing: null,
+  filters: PRESETS.standard.filters,
+  output: DEFAULT_OUTPUT,
+  split: DEFAULT_SPLIT,
+  naming: DEFAULT_NAMING,
+  sent: [] as string[],
+};
+const PAGE_DEFAULTS = { outline: null, filters: null, cuts: 0 };
+const fullBook = (book: Book): Book => ({ ...BOOK_DEFAULTS, ...book, filters: { ...BOOK_DEFAULTS.filters, ...book.filters } });
+const fullPage = (page: PageMeta): PageMeta => ({ ...PAGE_DEFAULTS, ...page });
+
 const shelfRange = (bookId: string, shelf: Shelf): IDBKeyRange =>
   IDBKeyRange.bound([bookId, shelf, -Infinity], [bookId, shelf, Infinity]);
 
-const readShelf = (tx: IDBTransaction, bookId: string, shelf: Shelf): Promise<PageMeta[]> =>
-  wrap(tx.objectStore('pages').index('byPosition').getAll(shelfRange(bookId, shelf)) as IDBRequest<PageMeta[]>);
+const readShelf = async (tx: IDBTransaction, bookId: string, shelf: Shelf): Promise<PageMeta[]> => {
+  const pages = await wrap(
+    tx.objectStore('pages').index('byPosition').getAll(shelfRange(bookId, shelf)) as IDBRequest<PageMeta[]>,
+  );
+  return pages.map(fullPage);
+};
 
 async function requireBook(tx: IDBTransaction, id: string): Promise<Book> {
   const book = (await wrap(tx.objectStore('books').get(id))) as Book | undefined;
   if (!book) throw new Error('Ta książka została usunięta.');
-  return book;
+  return fullBook(book);
 }
 
 async function lastOrder(tx: IDBTransaction, bookId: string): Promise<number> {
@@ -138,7 +168,7 @@ export async function createBook(title: string, quality: QualityId, capture: Cap
     bytes: 0,
     trashCount: 0,
     trashBytes: 0,
-    importing: null,
+    ...BOOK_DEFAULTS,
   };
   await run(['books'], 'readwrite', async (tx) => void tx.objectStore('books').add(book));
   return book;
@@ -146,13 +176,18 @@ export async function createBook(title: string, quality: QualityId, capture: Cap
 
 export async function listBooks(): Promise<Book[]> {
   const books = await run(['books'], 'readonly', (tx) => wrap(tx.objectStore('books').getAll() as IDBRequest<Book[]>));
-  return books.sort((a, b) => b.updatedAt - a.updatedAt);
+  return books.map(fullBook).sort((a, b) => b.updatedAt - a.updatedAt);
 }
 
-export const getBook = (id: string): Promise<Book | undefined> =>
-  run(['books'], 'readonly', (tx) => wrap(tx.objectStore('books').get(id) as IDBRequest<Book | undefined>));
+export async function getBook(id: string): Promise<Book | undefined> {
+  const book = await run(['books'], 'readonly', (tx) =>
+    wrap(tx.objectStore('books').get(id) as IDBRequest<Book | undefined>),
+  );
+  return book && fullBook(book);
+}
 
-export const updateBook = (id: string, change: Partial<Pick<Book, 'title' | 'quality' | 'capture'>>): Promise<void> =>
+type BookSettings = Pick<Book, 'title' | 'quality' | 'capture' | 'filters' | 'output' | 'split' | 'naming' | 'sent'>;
+export const updateBook = (id: string, change: Partial<BookSettings>): Promise<void> =>
   run(['books'], 'readwrite', async (tx) => {
     const book = await requireBook(tx, id);
     tx.objectStore('books').put({ ...book, ...change, updatedAt: Date.now() });
@@ -165,7 +200,7 @@ export const clearImportMark = (id: string): Promise<void> =>
   });
 
 export const deleteBook = (id: string): Promise<void> =>
-  run(['books', 'pages', 'masters', 'thumbs'], 'readwrite', async (tx) => {
+  run(ALL, 'readwrite', async (tx) => {
     for (const shelf of ['live', 'trash'] as const) {
       const keys = await wrap(tx.objectStore('pages').index('byPosition').getAllKeys(shelfRange(id, shelf)));
       eraseImages(tx, keys);
@@ -199,6 +234,7 @@ export async function addPage(
   image: ProcessedImage,
   sourceName: string,
   importing: ImportMark | null = null,
+  shot?: { rotation: Rotation; layout: CaptureMode },
 ): Promise<PageMeta> {
   const page: PageMeta = {
     id: newId(),
@@ -209,9 +245,10 @@ export async function addPage(
     width: image.width,
     height: image.height,
     bytes: image.master.size + image.thumb.size,
-    rotation: 0,
-    layout: 'single',
+    rotation: shot?.rotation ?? 0,
+    layout: shot?.layout ?? 'single',
     sourceName,
+    ...PAGE_DEFAULTS,
   };
   const save = async (): Promise<PageMeta> => {
     const master = await toStored(image.master);
@@ -221,7 +258,7 @@ export async function addPage(
       const existing = (await wrap(tx.objectStore('pages').get(page.id))) as PageMeta | undefined;
       if (existing) return existing; // ponowienie po zerwanym połączeniu
       // Rozstrzyga kształt zdjęcia, więc pionowe zdjęcie okładki w książce z rozkładówkami liczy się za jedną stronę.
-      page.layout = book.capture === 'spread' ? 'auto' : 'single';
+      if (!shot) page.layout = book.capture === 'spread' ? 'auto' : 'single';
       page.order = (await lastOrder(tx, bookId)) + ORDER_STEP;
       tx.objectStore('masters').put(master, page.id);
       tx.objectStore('thumbs').put(thumb, page.id);
@@ -270,7 +307,7 @@ const editPages = (bookId: string, pageIds: string[], edit: (page: PageMeta) => 
     for (const id of pageIds) {
       const page = (await wrap(store.get(id))) as PageMeta | undefined;
       if (!page || page.shelf !== 'live') continue;
-      const next = edit(page);
+      const next = edit(fullPage(page));
       book.pageCount += pagesOn(next) - pagesOn(page);
       store.put(next);
     }
@@ -278,10 +315,20 @@ const editPages = (bookId: string, pageIds: string[], edit: (page: PageMeta) => 
   });
 
 export const rotatePages = (bookId: string, pageIds: string[], by: 90 | 180 | 270): Promise<void> =>
-  editPages(bookId, pageIds, (page) => ({ ...page, rotation: ((page.rotation + by) % 360) as Rotation }));
+  // Rogi są zapisane względem obróconego zdjęcia, więc po obrocie wykrywamy je od nowa.
+  editPages(bookId, pageIds, (page) => ({ ...page, rotation: ((page.rotation + by) % 360) as Rotation, outline: null }));
 
 export const setLayout = (bookId: string, pageIds: string[], layout: CaptureMode): Promise<void> =>
-  editPages(bookId, pageIds, (page) => ({ ...page, layout }));
+  editPages(bookId, pageIds, (page) => ({ ...page, layout, outline: null }));
+
+export const setOutline = (bookId: string, pageId: string, outline: Outline | null): Promise<void> =>
+  editPages(bookId, [pageId], (page) => ({ ...page, outline }));
+
+export const setFilters = (bookId: string, pageIds: string[], filters: Filters | null): Promise<void> =>
+  editPages(bookId, pageIds, (page) => ({ ...page, filters }));
+
+export const setCuts = (bookId: string, cuts: Map<string, number>): Promise<void> =>
+  editPages(bookId, [...cuts.keys()], (page) => ({ ...page, cuts: cuts.get(page.id)! }));
 
 /* ---------- Kolejność ---------- */
 
@@ -368,12 +415,75 @@ function eraseImages(tx: IDBTransaction, keys: IDBValidKey[]): void {
     tx.objectStore('pages').delete(key);
     tx.objectStore('masters').delete(key);
     tx.objectStore('thumbs').delete(key);
+    eraseRenders(tx, [`${key as string}:0`, `${key as string}:1`]);
   }
 }
 
 export const emptyTrash = (bookId: string): Promise<void> =>
-  run(['books', 'pages', 'masters', 'thumbs'], 'readwrite', async (tx) => {
+  run(ALL, 'readwrite', async (tx) => {
     const book = await requireBook(tx, bookId);
     eraseImages(tx, await wrap(tx.objectStore('pages').index('byPosition').getAllKeys(shelfRange(bookId, 'trash'))));
     tx.objectStore('books').put({ ...book, trashCount: 0, trashBytes: 0 });
+  });
+
+/* ---------- Strony przygotowane do eksportu ---------- */
+
+function eraseRenders(tx: IDBTransaction, ids: string[]): void {
+  for (const id of ids) {
+    tx.objectStore('renders').delete(id);
+    tx.objectStore('renderInfo').delete(id);
+  }
+}
+
+export const listRenders = (bookId: string): Promise<RenderInfo[]> =>
+  run(['renderInfo'], 'readonly', (tx) =>
+    wrap(tx.objectStore('renderInfo').index('byBook').getAll(bookId) as IDBRequest<RenderInfo[]>),
+  );
+
+export async function saveRenders(bookId: string, pageId: string, key: string, images: PageImage[]): Promise<RenderInfo[]> {
+  const save = async (): Promise<RenderInfo[]> => {
+    const stored = await Promise.all(images.map(({ image }) => toStored(image)));
+    const infos = images.map(({ image, width, height }, side): RenderInfo => ({
+      id: `${pageId}:${side}`,
+      bookId,
+      pageId,
+      side: side as 0 | 1,
+      key,
+      bytes: image.size,
+      width,
+      height,
+    }));
+    await run(['renders', 'renderInfo'], 'readwrite', async (tx) => {
+      eraseRenders(tx, [`${pageId}:0`, `${pageId}:1`]);
+      infos.forEach((info, i) => {
+        tx.objectStore('renders').put(stored[i], info.id);
+        tx.objectStore('renderInfo').put(info);
+      });
+    });
+    return infos;
+  };
+  try {
+    return await save();
+  } catch (error) {
+    if (storeAsBuffers || !isBlobStorageError(error)) throw error;
+    storeAsBuffers = true;
+    return save();
+  }
+}
+
+export async function getRenders(ids: string[]): Promise<Blob[]> {
+  const values = await run(['renders'], 'readonly', (tx) =>
+    Promise.all(ids.map((id) => wrap(tx.objectStore('renders').get(id) as IDBRequest<StoredImage | undefined>))),
+  );
+  return values.map((value) => {
+    const blob = fromStored(value);
+    if (!blob) throw new Error('Brakuje przygotowanej strony. Przygotuj strony jeszcze raz.');
+    return blob;
+  });
+}
+
+export const clearRenders = (bookId: string): Promise<void> =>
+  run(['renders', 'renderInfo'], 'readwrite', async (tx) => {
+    const keys = await wrap(tx.objectStore('renderInfo').index('byBook').getAllKeys(bookId));
+    eraseRenders(tx, keys as string[]);
   });

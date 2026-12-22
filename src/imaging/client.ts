@@ -1,11 +1,13 @@
 import type { MasterProfile, ProcessedImage } from '../types';
-import { buildMaster, type CanvasKit } from './master';
+import type { CanvasKit } from './master';
+import { runJob, type Job, type JobResult, type OutlineJob, type PageImage, type RenderJob, type Source } from './tasks';
 import type { WorkerReply, WorkerRequest } from './worker';
 
 const TIMEOUT_MS = 45_000;
 
+type AnyResult = JobResult[Job['kind']];
 interface Pending {
-  resolve(image: ProcessedImage): void;
+  resolve(result: AnyResult): void;
   reject(error: Error): void;
   timer: number;
 }
@@ -40,7 +42,7 @@ function startWorker(): Promise<boolean> {
       if (!job) return;
       pending.delete(data.id);
       clearTimeout(job.timer);
-      if (data.kind === 'done') job.resolve(data.image);
+      if (data.kind === 'done') job.resolve(data.result);
       else job.reject(new Error(data.message));
     };
     worker.onerror = () => {
@@ -51,14 +53,14 @@ function startWorker(): Promise<boolean> {
   return ready;
 }
 
-function inWorker(source: Blob | ImageBitmap, profile: MasterProfile): Promise<ProcessedImage> {
+function inWorker(job: Job): Promise<AnyResult> {
   return new Promise((resolve, reject) => {
     if (!worker) return reject(new Error('Worker nie działa.'));
     const id = nextId++;
     const timer = window.setTimeout(() => stopWorker('Przetwarzanie zdjęcia trwało zbyt długo.'), TIMEOUT_MS);
     pending.set(id, { resolve, reject, timer });
-    const request: WorkerRequest = { id, source, profile };
-    worker.postMessage(request, source instanceof Blob ? [] : [source]);
+    const request: WorkerRequest = { id, job };
+    worker.postMessage(request, job.source instanceof Blob ? [] : [job.source]);
   });
 }
 
@@ -79,10 +81,11 @@ const domKit: CanvasKit = {
     ),
 };
 
-async function onMainThread(source: Blob | ImageBitmap, profile: MasterProfile): Promise<ProcessedImage> {
+async function onMainThread(job: Job): Promise<AnyResult> {
+  const { source } = job;
   if (!(source instanceof Blob)) {
     try {
-      return await buildMaster(domKit, source, source.width, source.height, 1, profile);
+      return await runJob(domKit, job, { image: source, width: source.width, height: source.height, orientation: 1 });
     } finally {
       source.close();
     }
@@ -95,23 +98,31 @@ async function onMainThread(source: Blob | ImageBitmap, profile: MasterProfile):
     await image.decode().catch(() => {
       throw new Error('Nieobsługiwany lub uszkodzony plik.');
     });
-    return await buildMaster(domKit, image, image.naturalWidth, image.naturalHeight, 1, profile);
+    return await runJob(domKit, job, { image, width: image.naturalWidth, height: image.naturalHeight, orientation: 1 });
   } finally {
     image.removeAttribute('src');
     URL.revokeObjectURL(url);
   }
 }
 
-/**
- * Zamienia zdjęcie na mastera i miniaturę. ImageBitmap jest przekazywany bez kopiowania i zamykany po użyciu.
- * Najpierw Worker; gdy go nie ma albo nie zna formatu pliku - wątek główny.
- */
-export async function processImage(source: Blob | ImageBitmap, profile: MasterProfile): Promise<ProcessedImage> {
-  if (!(await startWorker())) return onMainThread(source, profile);
+/** Najpierw Worker; gdy go nie ma albo nie zna formatu pliku - wątek główny. */
+async function run(job: Job): Promise<AnyResult> {
+  if (!(await startWorker())) return onMainThread(job);
   try {
-    return await inWorker(source, profile);
+    return await inWorker(job);
   } catch (error) {
-    if (source instanceof Blob) return onMainThread(source, profile);
+    if (job.source instanceof Blob) return onMainThread(job);
     throw error;
   }
 }
+
+/** Zamienia zdjęcie na mastera i miniaturę. ImageBitmap jest przekazywany bez kopiowania i zamykany po użyciu. */
+export const processImage = (source: Source, profile: MasterProfile): Promise<ProcessedImage> =>
+  run({ kind: 'master', source, profile }) as Promise<ProcessedImage>;
+
+/** Prostuje, rozcina i filtruje zapisane zdjęcie. */
+export const renderPages = (job: Omit<RenderJob, 'kind'>): Promise<PageImage[]> =>
+  run({ kind: 'render', ...job }) as Promise<PageImage[]>;
+
+export const detectOutline = (job: Omit<OutlineJob, 'kind'>): Promise<JobResult['outline']> =>
+  run({ kind: 'outline', ...job }) as Promise<JobResult['outline']>;

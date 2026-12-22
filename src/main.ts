@@ -3,14 +3,19 @@ import './styles.css';
 import { startPwa } from './pwa';
 import { readPlace, writePlace } from './resume';
 import { bookView, type BookView } from './ui/book';
+import { cameraView } from './ui/camera';
 import { h } from './ui/dom';
+import { exportView } from './ui/export';
 import { homeView } from './ui/home';
-import { toast } from './ui/toast';
+import { splitPdfView } from './ui/split-pdf';
+import { studioView } from './ui/studio';
+import { clearNotes, toast } from './ui/toast';
 import type { View } from './ui/view';
 import { errorText } from './util';
 
 const root = document.getElementById('app')!;
 let view: View | null = null;
+/** Otwarty widok książki: zmiana podglądanej strony nie buduje galerii od nowa. */
 let openBook: { id: string; view: BookView } | null = null;
 
 function go(hash: string, replace = false): void {
@@ -22,6 +27,7 @@ function go(hash: string, replace = false): void {
 }
 
 function mount(next: View): Promise<void> {
+  clearNotes();
   view?.destroy();
   view = next;
   root.replaceChildren(next.element);
@@ -29,21 +35,27 @@ function mount(next: View): Promise<void> {
 }
 
 async function route(): Promise<void> {
-  const [, section, bookId, pageId] = location.hash.split('/');
+  const [, section, bookId, part, pageId] = location.hash.split('/');
   try {
-    if (section === 'ksiazka' && bookId) {
+    if (section === 'ksiazka' && bookId && !['aparat', 'filtry', 'pdf'].includes(part ?? '')) {
       if (openBook?.id !== bookId) {
         const next = bookView(bookId, go);
         openBook = { id: bookId, view: next };
-        next.openPage(pageId || null);
+        next.openPage(part || null);
         await mount(next);
-      } else openBook.view.openPage(pageId || null);
+      } else openBook.view.openPage(part || null);
       return;
     }
     openBook = null;
+    if (section === 'ksiazka' && bookId) {
+      if (part === 'aparat') await mount(cameraView(bookId, go));
+      else if (part === 'pdf') await mount(exportView(bookId, go));
+      else await mount(studioView(bookId, pageId || null, go));
+      return;
+    }
     writePlace(null);
     document.title = 'Kartkuj';
-    await mount(homeView(go));
+    await mount(section === 'rozdziel' ? splitPdfView(go) : homeView(go));
   } catch (error) {
     showFailure(error);
   }

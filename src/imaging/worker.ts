@@ -1,15 +1,14 @@
-import type { MasterProfile, ProcessedImage } from '../types';
 import { readOrientation, withOrientation } from './exif';
-import { buildMaster, type CanvasKit } from './master';
+import type { CanvasKit } from './master';
+import { runJob, type Job, type JobResult } from './tasks';
 
 export interface WorkerRequest {
   id: number;
-  source: Blob | ImageBitmap;
-  profile: MasterProfile;
+  job: Job;
 }
 export type WorkerReply =
   | { kind: 'ready'; supported: boolean }
-  | { kind: 'done'; id: number; image: ProcessedImage }
+  | { kind: 'done'; id: number; result: JobResult[Job['kind']] }
   | { kind: 'failed'; id: number; message: string };
 
 const scope = self as unknown as {
@@ -40,18 +39,19 @@ exifHandled.then(
   () => scope.postMessage({ kind: 'ready', supported: false }),
 );
 
-async function handle({ id, source, profile }: WorkerRequest): Promise<void> {
+async function handle({ id, job }: WorkerRequest): Promise<void> {
   let bitmap: ImageBitmap | null = null;
   try {
     let orientation = 1;
-    if (source instanceof Blob) {
-      if (!(await exifHandled)) orientation = await readOrientation(source);
-      bitmap = await decode(source);
+    if (job.source instanceof Blob) {
+      // Mastery zapisujemy już obrócone i bez nagłówka EXIF, więc dotyczy to tylko nowych zdjęć.
+      if (job.kind === 'master' && !(await exifHandled)) orientation = await readOrientation(job.source);
+      bitmap = await decode(job.source);
     } else {
-      bitmap = source;
+      bitmap = job.source;
     }
-    const image = await buildMaster(kit, bitmap, bitmap.width, bitmap.height, orientation, profile);
-    scope.postMessage({ kind: 'done', id, image });
+    const result = await runJob(kit, job, { image: bitmap, width: bitmap.width, height: bitmap.height, orientation });
+    scope.postMessage({ kind: 'done', id, result });
   } catch (error) {
     scope.postMessage({ kind: 'failed', id, message: error instanceof Error ? error.message : String(error) });
   } finally {

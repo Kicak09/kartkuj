@@ -93,7 +93,7 @@ const heap = async () => {
 };
 const heapBefore = await heap();
 let t = Date.now();
-await button(page, 'Ustawienia').click();
+await button(page, 'Ustawienia książki').click();
 await page.screenshot({ path: `${OUT}/05-ustawienia.png` });
 await button(page, 'Dodaj 600 stron').click();
 await page.waitForTimeout(4000);
@@ -191,14 +191,14 @@ await button(page, 'Usuń').click();
 await page.waitForTimeout(300);
 s = await state(page);
 check('usunięcie 6 zaznaczonych', s.live.length === original.length - 6 && s.books[0].trashCount === 6 && s.consistent);
-await button(page, 'Ustawienia').click();
+await button(page, 'Ustawienia książki').click();
 await button(page, 'Przywróć wszystkie').click();
 await page.waitForTimeout(300);
 s = await state(page);
 check('kosz przywraca na dawne miejsca', JSON.stringify(names(s)) === JSON.stringify(original) && s.consistent);
 
 // Nagłe zabicie przeglądarki w trakcie dodawania
-await button(page, 'Ustawienia').click();
+await button(page, 'Ustawienia książki').click();
 await button(page, 'Dodaj 600 stron').click();
 await page.waitForFunction(() => /Zapisano (1[2-9]|[2-9]\d) z/.test(document.querySelector('.working').innerText), null, { timeout: 60_000 });
 const seen = Number(/Zapisano (\d+)/.exec(await page.locator('.working').innerText())[1]);
@@ -235,7 +235,7 @@ for (const [title, mode] of [['Źródła i pojęcia', 'Jedna strona'], ['Histori
   await page.getByLabel(mode).check();
   await button(page, 'Utwórz książkę').click();
   await page.waitForSelector('.book.no-pages');
-  await button(page, 'Ustawienia').click();
+  await button(page, 'Ustawienia książki').click();
   await button(page, 'Dodaj 20 stron').click();
   await page.waitForSelector('.book.busy');
   await page.getByRole('button', { name: 'Wszystkie książki' }).click();
@@ -300,7 +300,7 @@ await page.screenshot({ path: `${OUT}/13-stos.png` });
 // Usunięcie książki czyści też obrazy
 await page.locator('.slab', { hasText: 'Źródła' }).click();
 await page.waitForSelector('.cell');
-await button(page, 'Ustawienia').click();
+await button(page, 'Ustawienia książki').click();
 await button(page, 'Usuń książkę').click();
 await page.getByRole('dialog').getByRole('button', { name: 'Usuń książkę' }).click();
 await page.getByText('Książka usunięta').waitFor();
@@ -325,7 +325,7 @@ await page.goto(URL_);
 await button(page, 'Nowa książka').click();
 await page.getByLabel('Tytuł książki').fill('Stary Safari');
 await button(page, 'Utwórz książkę').click();
-await button(page, 'Ustawienia').click();
+await button(page, 'Ustawienia książki').click();
 await button(page, 'Dodaj 20 stron').click();
 await page.waitForSelector('.book.busy');
 await idle(page);

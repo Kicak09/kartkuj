@@ -52,6 +52,7 @@ export function homeView(go: (hash: string) => void): View {
       { class: 'home-foot' },
       storage,
       h('button', { type: 'button', class: 'button primary large', onclick: newBook }, icon('add'), 'Nowa książka'),
+      h('button', { type: 'button', class: 'link', onclick: () => go('#/rozdziel') }, 'Rozdziel gotowy PDF'),
     ),
   );
   return { element, refresh, destroy: () => (stopInstall(), stopJob()) };

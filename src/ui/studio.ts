@@ -1,0 +1,375 @@
+import { getBook, listPages, setFilters, setOutline, updateBook } from '../db';
+import { averagePageBytes, filtersFor, renderPage } from '../export/prepare';
+import { PRESET_IDS, PRESETS, presetOf, SHAPE_CONTROLS, TONE_CONTROLS, type ColorMode, type Filters, type Output } from '../imaging/filters';
+import type { PageImage } from '../imaging/tasks';
+import { countPages, isSpread, numberPages, numbersText } from '../spread';
+import type { Book, PageMeta } from '../types';
+import { errorText, formatBytes, plural } from '../util';
+import { Compare } from './compare';
+import { check, segments, slider } from './controls';
+import { h, iconButton } from './dom';
+import { editOutline } from './outline-editor';
+import { toast } from './toast';
+import type { View } from './view';
+
+type Scope = 'book' | 'page';
+type Tab = 'preset' | 'tone' | 'shape' | 'file';
+
+export function studioView(bookId: string, startPage: string | null, go: (hash: string, replace?: boolean) => void): View {
+  let book: Book | null = null;
+  let pages: PageMeta[] = [];
+  let current = startPage;
+  let scope: Scope = 'book';
+  let side = 0;
+  let images: PageImage[] = [];
+  let alive = true;
+
+  const base = `#/ksiazka/${bookId}`;
+  const page = (): PageMeta | undefined => pages.find((p) => p.id === current) ?? pages[0];
+  /** Ustawienia, które zmieniają suwaki: całej książki albo tylko tego zdjęcia. */
+  const edited = (): Filters => (scope === 'page' && page()?.filters) || book!.filters;
+
+  /* ---------- Elementy ---------- */
+
+  const compare = new Compare();
+  const title = h('h1', {});
+  const weight = h('p', {});
+  const estimate = h('p', { class: 'estimate' });
+  const sideButtons = segments<'0' | '1'>('Strona rozkładówki', [{ id: '0', label: 'Lewa' }, { id: '1', label: 'Prawa' }], (id) => {
+    side = Number(id);
+    showImage();
+  });
+  const previous = iconButton('back', 'Poprzednie zdjęcie', () => step(-1));
+  const next = iconButton('next', 'Następne zdjęcie', () => step(1));
+
+  const scopeButtons = segments<Scope>(
+    'Zakres zmian',
+    [{ id: 'book', label: 'Cała książka' }, { id: 'page', label: 'Tylko to zdjęcie' }],
+    (id) => {
+      scope = id;
+      renderControls();
+      schedule();
+    },
+  );
+  const scopeNote = h('div', { class: 'scope-note' });
+
+  const presetButtons = PRESET_IDS.map((id) => ({
+    id,
+    button: h(
+      'button',
+      { type: 'button', class: 'preset', onclick: () => void change({ ...PRESETS[id].filters }) },
+      h('strong', {}, PRESETS[id].label),
+      h('small', {}, PRESETS[id].hint),
+    ),
+  }));
+  const modeButtons = segments<ColorMode>(
+    'Kolor',
+    [{ id: 'gray', label: 'Szarość' }, { id: 'color', label: 'Kolor' }, { id: 'binary', label: 'Czerń i biel' }],
+    (mode) => void change({ mode }),
+  );
+  const modeNote = h('p', { class: 'warning' }, 'Czerń i biel to tryb eksperymentalny: może ucinać ogonki ą i ę. Sprawdź przyciskiem „Litery”.');
+  const sliders = [...TONE_CONTROLS, ...SHAPE_CONTROLS].map((control) => ({
+    key: control.key,
+    ...slider(control, (value) => void change({ [control.key]: value })),
+  }));
+  const pick = (keys: Array<{ key: string }>): HTMLElement[] =>
+    keys.map(({ key }) => sliders.find((s) => s.key === key)!.element);
+  const straighten = check('Prostuj perspektywę i przytnij do kartki', (on) => void change({ straighten: on }));
+  const deskew = check('Wyrównaj przechył wierszy', (on) => void change({ deskew: on }));
+  const unbend = check('Prostuj wiersze wygięte przy grzbiecie', (on) => void change({ unbend: on }));
+  const cornersNote = h('p', {});
+  const longEdge = slider({ label: 'Dłuższy bok strony', min: 1200, max: 2600, step: 100, unit: ' px' }, (value) => void changeOutput({ longEdge: value }));
+  const quality = slider({ label: 'Jakość JPEG', min: 50, max: 85, step: 1 }, (value) => void changeOutput({ quality: value }));
+
+  const section = (tab: Tab, label: string, ...children: Array<Node | false>): HTMLElement =>
+    h('section', { class: 'studio-section', 'data-tab': tab }, h('h2', {}, label), ...children);
+  const tabs = segments<Tab>(
+    'Ustawienia',
+    [{ id: 'preset', label: 'Presety' }, { id: 'tone', label: 'Obraz' }, { id: 'shape', label: 'Kształt' }, { id: 'file', label: 'Plik' }],
+    (id) => openTab(id),
+  );
+  const panel = h(
+    'div',
+    { class: 'studio-panel' },
+    h('div', { class: 'studio-scope' }, scopeButtons.element, scopeNote),
+    h('div', { class: 'studio-tabs' }, tabs.element),
+    h(
+      'div',
+      { class: 'studio-sections' },
+      section('preset', 'Presety', ...presetButtons.map((p) => p.button)),
+      section('tone', 'Obraz', modeButtons.element, modeNote, ...pick(TONE_CONTROLS)),
+      section(
+        'shape',
+        'Kształt',
+        straighten.element,
+        deskew.element,
+        unbend.element,
+        ...pick(SHAPE_CONTROLS),
+        cornersNote,
+        h('button', { type: 'button', class: 'button quiet', onclick: () => void corners() }, 'Popraw rogi i grzbiet tego zdjęcia'),
+      ),
+      section('file', 'Plik', longEdge.element, quality.element, estimate, h('p', {}, 'Rozmiar i jakość dotyczą zawsze całej książki.')),
+    ),
+  );
+
+  const element = h(
+    'main',
+    { class: 'studio' },
+    h(
+      'section',
+      { class: 'studio-preview' },
+      h(
+        'header',
+        { class: 'bar' },
+        iconButton('back', 'Wróć do książki', () => go(base)),
+        h('div', { class: 'bar-title' }, title, weight),
+        previous,
+        next,
+      ),
+      compare.element,
+    ),
+    panel,
+  );
+
+  compare.bar.append(sideButtons.element);
+
+  function openTab(tab: Tab): void {
+    element.dataset.tab = tab;
+    tabs.set(tab);
+  }
+  openTab('preset');
+
+  /* ---------- Zmiany ---------- */
+
+  let saveTimer = 0;
+  let unsaved: (() => Promise<void>) | null = null;
+  /** Suwak wysyła dziesiątki zmian na sekundę; do bazy trafia ostatnia. */
+  function save(action: () => Promise<void>): void {
+    unsaved = action;
+    clearTimeout(saveTimer);
+    saveTimer = window.setTimeout(flush, 300);
+  }
+  function flush(): void {
+    clearTimeout(saveTimer);
+    const action = unsaved;
+    unsaved = null;
+    void action?.().catch((error) => toast(errorText(error)));
+  }
+
+  function change(part: Partial<Filters>): void {
+    const target = page();
+    if (!book || !target) return;
+    const filters = { ...edited(), ...part };
+    if (scope === 'page') {
+      target.filters = filters;
+      save(() => setFilters(bookId, [target.id], filters));
+    } else {
+      book.filters = filters;
+      save(() => updateBook(bookId, { filters }));
+      // Bez tego podgląd zdjęcia z własnymi ustawieniami wyglądałby, jakby suwaki nie działały.
+      if (target.filters) toast('To zdjęcie ma własne ustawienia, więc zmiana książki go nie obejmuje.');
+    }
+    renderControls();
+    schedule();
+  }
+
+  function changeOutput(part: Partial<Output>): void {
+    if (!book) return;
+    const output = { ...book.output, ...part };
+    book.output = output;
+    save(() => updateBook(bookId, { output }));
+    schedule();
+  }
+
+  async function useForWholeBook(): Promise<void> {
+    const target = page();
+    if (!book || !target?.filters) return;
+    flush();
+    const filters = target.filters;
+    const others = pages.filter((p) => p.filters && p.id !== target.id);
+    book.filters = filters;
+    target.filters = null;
+    scope = 'book';
+    await updateBook(bookId, { filters });
+    await setFilters(bookId, [target.id], null);
+    renderControls();
+    schedule();
+    if (others.length === 0) return toast('Ustawienia działają teraz w całej książce.');
+    const own = plural(others.length, 'zdjęcie ma', 'zdjęcia mają', 'zdjęć ma');
+    toast(`Ustawienia działają w całej książce, ale ${own} nadal własne.`, {
+      action: {
+        label: 'Nadpisz też je',
+        run: () =>
+          void setFilters(bookId, others.map((p) => p.id), null).then(() => {
+            others.forEach((p) => (p.filters = null));
+            renderControls();
+          }),
+      },
+    });
+  }
+
+  async function dropOwn(): Promise<void> {
+    const target = page();
+    if (!target) return;
+    flush();
+    target.filters = null;
+    await setFilters(bookId, [target.id], null);
+    scope = 'book';
+    renderControls();
+    schedule();
+  }
+
+  async function corners(): Promise<void> {
+    const target = page();
+    if (!target) return;
+    const outline = await editOutline(target);
+    if (outline === undefined) return;
+    target.outline = outline;
+    await setOutline(bookId, target.id, outline);
+    renderControls();
+    schedule();
+  }
+
+  /* ---------- Rysowanie ---------- */
+
+  function renderControls(): void {
+    const target = page();
+    if (!book || !target) return;
+    const filters = edited();
+    scopeButtons.set(scope);
+    scopeNote.replaceChildren();
+    if (target.filters) {
+      scopeNote.append(
+        h('p', {}, 'To zdjęcie ma własne ustawienia.'),
+        h('button', { type: 'button', class: 'link', onclick: () => void useForWholeBook() }, 'Zastosuj do całej książki'),
+        h('button', { type: 'button', class: 'link', onclick: () => void dropOwn() }, 'Usuń własne'),
+      );
+    }
+    const preset = presetOf(filters);
+    presetButtons.forEach(({ id, button }) => button.setAttribute('aria-pressed', String(id === preset)));
+    modeButtons.set(filters.mode);
+    modeNote.hidden = filters.mode !== 'binary';
+    sliders.forEach((s) => s.set(filters[s.key]));
+    straighten.set(filters.straighten);
+    deskew.set(filters.deskew);
+    unbend.set(filters.unbend);
+    cornersNote.textContent = target.outline ? 'Rogi tego zdjęcia są ustawione ręcznie.' : 'Rogi są wykrywane automatycznie.';
+    longEdge.set(book.output.longEdge);
+    quality.set(book.output.quality);
+
+    const index = pages.indexOf(target);
+    const numbers = numberPages(pages);
+    title.textContent = `Filtry: ${isSpread(target) ? 'strony' : 'strona'} ${numbersText(numbers[index]!)}`;
+    previous.disabled = index <= 0;
+    next.disabled = index >= pages.length - 1;
+    sideButtons.element.hidden = !isSpread(target);
+  }
+
+  function showImage(): void {
+    const image = images[Math.min(side, images.length - 1)];
+    if (!image) return;
+    sideButtons.set(side === 1 && images.length > 1 ? '1' : '0');
+    compare.show(image);
+    weight.textContent = `${image.width} × ${image.height} px, ${formatBytes(image.image.size)}`;
+  }
+
+  let renderTimer = 0;
+  let rendering = false;
+  let again = false;
+  function schedule(): void {
+    clearTimeout(renderTimer);
+    renderTimer = window.setTimeout(() => void render(), 120);
+  }
+
+  /** Naraz trwa jedno przeliczanie; zmiany w trakcie uruchamiają jeszcze jedno, z najnowszymi ustawieniami. */
+  async function render(): Promise<void> {
+    if (rendering) {
+      again = true;
+      return;
+    }
+    const target = page();
+    if (!book || !target || !alive) return;
+    rendering = true;
+    compare.setBusy(true);
+    try {
+      const result = await renderPage(target, filtersFor(book, target), book.output, true);
+      if (alive && target === page()) {
+        images = result;
+        showImage();
+      }
+    } catch (error) {
+      toast(errorText(error));
+    } finally {
+      rendering = false;
+      if (alive) {
+        if (again) {
+          again = false;
+          void render();
+        } else {
+          compare.setBusy(false);
+          scheduleEstimate();
+        }
+      }
+    }
+  }
+
+  let estimateTimer = 0;
+  let estimating: AbortController | null = null;
+  function scheduleEstimate(): void {
+    clearTimeout(estimateTimer);
+    estimating?.abort();
+    estimateTimer = window.setTimeout(async () => {
+      if (!book) return;
+      const controller = (estimating = new AbortController());
+      const average = await averagePageBytes(book, pages, controller.signal).catch(() => null);
+      if (!alive || controller.signal.aborted || average === null) return;
+      const total = countPages(pages);
+      estimate.textContent = `Średnio ${formatBytes(average)} na stronę. Cała książka: około ${formatBytes(average * total)}.`;
+    }, 1200);
+  }
+
+  function step(by: 1 | -1): void {
+    const target = page();
+    const other = target && pages[pages.indexOf(target) + by];
+    if (!other) return;
+    flush();
+    current = other.id;
+    if (scope === 'page' && !other.filters) scope = 'book';
+    history.replaceState(null, '', `${base}/filtry/${other.id}`);
+    renderControls();
+    schedule();
+  }
+
+  const onKey = (event: KeyboardEvent): void => {
+    if (document.querySelector('dialog[open]') || (event.target as HTMLElement).closest('input, [role=slider]')) return;
+    if (event.key === 'ArrowLeft') step(-1);
+    else if (event.key === 'ArrowRight') step(1);
+    else if (event.key === 'Escape') go(base);
+  };
+  document.addEventListener('keydown', onKey);
+
+  return {
+    element,
+    async refresh() {
+      if (book) return; // powrót z tła: stan jest w pamięci, a niezapisany suwak nie może przepaść
+      const [nextBook, nextPages] = await Promise.all([getBook(bookId), listPages(bookId)]);
+      if (!alive) return;
+      if (!nextBook || nextPages.length === 0) return go(nextBook ? base : '#/', true);
+      book = nextBook;
+      pages = nextPages;
+      if (page()?.filters) scope = 'page';
+      document.title = `Filtry – ${book.title}`;
+      renderControls();
+      await render();
+    },
+    destroy() {
+      alive = false;
+      flush();
+      clearTimeout(renderTimer);
+      clearTimeout(estimateTimer);
+      estimating?.abort();
+      compare.destroy();
+      document.removeEventListener('keydown', onKey);
+    },
+  };
+}

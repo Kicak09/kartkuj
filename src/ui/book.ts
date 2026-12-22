@@ -3,6 +3,7 @@ import { requestPersistence } from '../device';
 import { addTestPages, importFiles } from '../import';
 import { currentJob, onJobChange, startJob, type Job, type Task } from '../job';
 import { readPlace, writeCapture, writePlace } from '../resume';
+import { PRESETS } from '../imaging/filters';
 import { countPages, numberPages, numbersText } from '../spread';
 import type { Book, PageMeta } from '../types';
 import { errorText, formatBytes, pagesText, photosText } from '../util';
@@ -65,21 +66,24 @@ export function bookView(bookId: string, go: (hash: string, replace?: boolean) =
     rotate: () => openId && void rotate([openId]),
     setSpread: (on) => openId && void change(() => db.setLayout(bookId, [openId!], on ? 'spread' : 'single')),
     trash: () => openId && void trash([openId]),
+    filters: () => openId && go(`${base}/filtry/${openId}`),
   });
 
   const empty = h(
     'div',
     { class: 'book-empty' },
     h('p', {}, 'Ta książka nie ma jeszcze stron.'),
-    h('p', {}, 'Wybierz zdjęcia z galerii, także kilkaset naraz. Każde zapisuje się od razu po przetworzeniu.'),
+    h('p', {}, 'Włącz aparat: zdjęcia zrobią się same, a Ty tylko przewracasz kartki. Możesz też dodać gotowe zdjęcia z galerii, nawet kilkaset naraz.'),
   );
 
   const normalTools = h(
     'div',
     { class: 'tools' },
-    tool('settings', 'Ustawienia', () => void settings()),
-    h('button', { type: 'button', class: 'button primary large', onclick: () => picker.click() }, icon('photos'), 'Dodaj zdjęcia'),
-    tool('select', 'Zaznacz', () => startSelecting([])),
+    tool('select', 'Zaznacz', () => startSelecting([]), 'needs-pages'),
+    tool('photos', 'Z galerii', () => picker.click()),
+    h('button', { type: 'button', class: 'button primary large', onclick: () => go(`${base}/aparat`) }, icon('camera'), 'Aparat'),
+    tool('filters', 'Filtry', () => go(`${base}/filtry/${openId ?? pages[grid.topIndex()]?.id ?? ''}`), 'needs-pages'),
+    tool('pdf', 'PDF', () => go(`${base}/pdf`), 'needs-pages'),
   );
   const selectionCount = h('strong', {});
   const selectionTools = h(
@@ -88,6 +92,8 @@ export function bookView(bookId: string, go: (hash: string, replace?: boolean) =
     tool('range', 'Zakres', () => void selectRange()),
     tool('move', 'Przenieś', () => void moveTo([...selected]), 'needs-selection'),
     tool('rotate', 'Obróć', () => void rotate([...selected]), 'needs-selection'),
+    tool('color', 'Kolor', () => void toggleColor([...selected]), 'needs-selection'),
+    tool('cut', 'Nowa część', () => void toggleCut([...selected]), 'needs-selection'),
     tool('trash', 'Usuń', () => void trash([...selected]), 'needs-selection'),
   );
   const selectionBar = h(
@@ -129,6 +135,7 @@ export function bookView(bookId: string, go: (hash: string, replace?: boolean) =
         { class: 'bar book-bar' },
         iconButton('back', 'Wszystkie książki', () => go('#/')),
         h('div', { class: 'bar-title' }, title, summary),
+        iconButton('settings', 'Ustawienia książki', () => void settings()),
       ),
       selectionBar,
       grid.element,
@@ -167,6 +174,7 @@ export function bookView(bookId: string, go: (hash: string, replace?: boolean) =
             .filter(Boolean)
             .join(', ');
     element.classList.toggle('no-pages', pages.length === 0);
+    normalTools.querySelectorAll<HTMLButtonElement>('.needs-pages').forEach((b) => (b.disabled = pages.length === 0));
     grid.setPages(pages);
     if (!restored) {
       restored = true;
@@ -299,6 +307,27 @@ export function bookView(bookId: string, go: (hash: string, replace?: boolean) =
       });
     });
   }
+
+  /** Szybki przełącznik dla stron z wykresami i zdjęciami; reszta książki zostaje w szarości. */
+  const toggleColor = (ids: string[]): Promise<void> =>
+    change(async () => {
+      if (!book) return;
+      const chosen = pages.filter((p) => ids.includes(p.id));
+      const allColor = chosen.every((p) => (p.filters ?? book!.filters).mode === 'color');
+      await db.setFilters(bookId, ids, allColor ? null : PRESETS.color.filters);
+      stopSelecting();
+      toast(allColor ? 'Te strony mają znów ustawienia całej książki.' : 'Te strony zachowają kolor.');
+    });
+
+  const toggleCut = (ids: string[]): Promise<void> =>
+    change(async () => {
+      const chosen = pages.filter((p) => ids.includes(p.id));
+      const on = !chosen.every((p) => p.cuts & 1);
+      await db.setCuts(bookId, new Map(chosen.map((p) => [p.id, on ? p.cuts | 1 : p.cuts & ~1])));
+      if (on && book) await db.updateBook(bookId, { split: { ...book.split, mode: 'manual' } });
+      stopSelecting();
+      toast(on ? 'Od tych stron zaczną się nowe pliki PDF.' : 'Cięcia usunięte.');
+    });
 
   const rotate = (ids: string[]): Promise<void> => change(() => db.rotatePages(bookId, ids, 90));
 
