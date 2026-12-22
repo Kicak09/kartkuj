@@ -34,6 +34,7 @@
 }
 
 *, *::before, *::after { box-sizing: border-box; }
+[hidden] { display: none !important; }
 html, body { height: 100%; }
 body {
   margin: 0;
@@ -248,7 +249,6 @@ legend { margin-bottom: 6px; padding: 0; font-weight: 600; }
 
 /* Aparat: zawsze ciemny, żeby ekran nie świecił na papier */
 .camera { position: relative; display: grid; grid-template-rows: auto 1fr auto; height: 100%; background: #0b171c; color: #fff; user-select: none; -webkit-user-select: none; }
-.camera [hidden] { display: none; }
 .camera-top { display: flex; align-items: center; gap: 6px; grid-row: 1; padding: calc(8px + var(--safe-t)) calc(8px + var(--safe-r)) 8px calc(8px + var(--safe-l)); }
 .camera-top .icon-button:last-child { margin-left: auto; }
 .switch { min-width: 86px; min-height: 44px; padding: 0 12px; border: 0; border-radius: 6px; background: none; box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.4); font-weight: 600; }
@@ -312,7 +312,7 @@ legend { margin-bottom: 6px; padding: 0; font-weight: 600; }
 .compare-bar .segments { flex: 3 1 0; }
 .compare-bar .segments:nth-child(2) { flex-grow: 2; }
 .compare-bar .segments button { padding-inline: 4px; }
-.segments[hidden] { display: none; }
+
 .compare-frame { position: relative; flex: 1; min-height: 0; background: var(--sunken); }
 .compare-scroll { display: grid; width: 100%; height: 100%; overflow: auto; overscroll-behavior: contain; }
 .compare-sheet { position: relative; margin: auto; background: #fff; }

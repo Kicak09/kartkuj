@@ -103,6 +103,7 @@ await shot('40-eksport');
 let t = Date.now();
 await button('Przygotuj strony').click();
 await page.getByText('Wszystkie strony są gotowe').waitFor({ timeout: 120_000 });
+check('po przygotowaniu przycisk znika', !(await page.locator('.export-section .button.primary').first().isVisible()));
 console.log(`   przygotowanie: ${Math.round((Date.now() - t) / files.length)} ms/zdjęcie`);
 const names = () => page.locator('.part .file-name').allInnerTexts();
 await page.getByLabel('Cała książka w jednym pliku').check();
