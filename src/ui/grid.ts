@@ -278,7 +278,9 @@ export class PageGrid {
 
   private updateEdge(): void {
     const range = this.range();
-    const useful = range > this.scroller.clientHeight;
+    // Krawędź zwęża kafelki, więc galeria robi się niższa. Bez zapasu pokazywałaby się i chowała w kółko.
+    const shown = this.element.classList.contains('has-edge');
+    const useful = range > this.scroller.clientHeight * (shown ? 0.6 : 1);
     this.element.classList.toggle('has-edge', useful);
     if (!useful) return;
     const ratio = Math.min(1, Math.max(0, this.scroller.scrollTop / range));

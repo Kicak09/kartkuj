@@ -37,7 +37,7 @@ async function newBook(title, names) {
   await page.getByText('Dodano').waitFor({ timeout: 60_000 });
 }
 const download = async () => {
-  const [file] = await Promise.all([page.waitForEvent('download'), button('Pobierz').click()]);
+  const [file] = await Promise.all([page.waitForEvent('download'), button('Pobierz PDF').click()]);
   const path = `${OUT}/${file.suggestedFilename()}`;
   await file.saveAs(path);
   return { name: file.suggestedFilename(), path, text: execFileSync('pdftotext', ['-layout', path, '-'], { encoding: 'utf8' }) };
@@ -79,8 +79,9 @@ if (process.env.TRUDNE) {
   await button('PDF').click();
   await button('Tekst (OCR)').click();
   await page.getByText('Tylko napisy z rycin').click();
-  await button('Rozpoznaj tekst').click();
+  await button('Zrób PDF z tekstem').click();
   await page.getByText('Tekst jest gotowy.').waitFor({ timeout: 300_000 });
+  await page.getByText('Podział na pliki').click();
   await page.getByLabel('Cała książka w jednym pliku').check();
   const { text } = await download();
   const flat = clean(text);
@@ -130,7 +131,7 @@ if (process.env.TRUDNE) {
   await page.getByText(`Do powtórki: ${covered}`).waitFor();
   await shot('59-aparat-ponownie');
   await button('Zakończ fotografowanie').click();
-  check('z aparatu wraca do eksportu', await page.getByText('Eksport do PDF').waitFor().then(() => true));
+  check('z aparatu wraca do eksportu', await page.locator('.export').waitFor().then(() => true));
   await finish();
 }
 
@@ -154,14 +155,14 @@ check('automat: cofnięcie', (await white()) === 225);
 // Presety
 await button('Obraz').click();
 await page.locator('.slider', { hasText: 'Gamma' }).locator('input').fill('175');
-check('ręczna zmiana: propozycja powrotu', await page.getByText('Zmienione względem presetu „OCR Standard”.').isVisible());
+check('ręczna zmiana: propozycja powrotu', await page.getByText('Zmienione względem zestawu „OCR Standard”.').isVisible());
 await shot('52-obraz');
-await button('Przywróć preset').click();
-check('preset przywrócony', (await page.locator('.slider', { hasText: 'Gamma' }).locator('input').inputValue()) === '110' && !(await button('Przywróć preset').isVisible()));
+await button('Przywróć zestaw').click();
+check('preset przywrócony', (await page.locator('.slider', { hasText: 'Gamma' }).locator('input').inputValue()) === '110' && !(await button('Przywróć zestaw').isVisible()));
 await page.locator('.slider', { hasText: 'Gamma' }).locator('input').fill('175');
-await button('Presety').click();
+await button('Zestawy').click();
 await page.locator('.preset', { hasText: 'Stara' }).click();
-await page.getByText('Ustawienia wyzerowane do presetu').waitFor();
+await page.getByText('Zmieniono całą książkę.').waitFor();
 check('preset zeruje suwaki', (await page.locator('.slider', { hasText: 'Gamma' }).locator('input').inputValue()) === '140');
 
 // Tekst całej książki, bez strony z mocnymi przebitkami
@@ -171,16 +172,17 @@ await button('PDF').click();
 await button('Tekst (OCR)').click();
 await shot('53-tekst');
 t = Date.now();
-await button('Rozpoznaj tekst').click();
+await button('Zrób PDF z tekstem').click();
 await page.getByText(/Czytam: [1-9]/).waitFor({ timeout: 90_000 });
 await shot('54-czytam');
 await button('Przerwij').click();
-await button('Rozpoznaj pozostałe strony').waitFor({ timeout: 60_000 });
+await button('Dokończ czytanie').waitFor({ timeout: 60_000 });
 await page.reload();
 check('przerwane rozpoznawanie: strony zostają po odświeżeniu', await page.getByText(/Odczytane [1-9] z 5 zdjęć/).waitFor().then(() => true));
-await button('Rozpoznaj pozostałe strony').click();
+await button('Dokończ czytanie').click();
 await page.getByText('Tekst jest gotowy.').waitFor({ timeout: 180_000 });
 console.log('  ', await page.locator('.prepare-status').innerText(), `${Math.round((Date.now() - t) / 5000)} s/zdjęcie`);
+await page.getByText('Podział na pliki').click();
 await page.getByLabel('Cała książka w jednym pliku').check();
 await shot('55-gotowe');
 const figures = expected.reduce((sum, p) => sum + p.figures.length, 0);
@@ -198,9 +200,11 @@ check('pomiń: sam tekst z podpisami', none.name === 'Próba źródła tekst.pdf
 
 // Bez internetu: silnik jest już w pamięci urządzenia
 await button('Usuń rozpoznany tekst i zacznij od nowa').click();
+await button('Usuń').click();
+await button('Zrób PDF z tekstem').waitFor(); // okno cofa historię, odświeżenie w tej samej chwili by się z tym zderzyło
 await context.setOffline(true);
 await page.reload();
-await button('Rozpoznaj tekst').click();
+await button('Zrób PDF z tekstem').click();
 check('działa bez internetu', await page.getByText(/Czytam: [1-9]/).waitFor({ timeout: 90_000 }).then(() => true, () => false));
 await context.setOffline(false);
 

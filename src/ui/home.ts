@@ -31,9 +31,9 @@ export function homeView(go: (hash: string) => void): View {
     const books = await listBooks();
     pile.replaceChildren(...(books.length > 0 ? books.map((book) => slab(book, go)) : [emptyPile()]));
     storage.replaceChildren(await storageText(books));
-    renderHint(hint);
+    renderHint(hint, books.length > 0);
   };
-  const stopInstall = onInstallChange(() => renderHint(hint));
+  const stopInstall = onInstallChange(() => void refresh());
   let lastRefresh = 0;
   const stopJob = onJobChange((job) => {
     if (job && Date.now() - lastRefresh < 1000) return;
@@ -103,7 +103,7 @@ async function storageText(books: Book[]): Promise<string> {
   return parts.join(' ');
 }
 
-function renderHint(slot: HTMLElement): void {
+function renderHint(slot: HTMLElement, started: boolean): void {
   slot.replaceChildren();
   if (isInstalled() || readFlag('hintClosed')) return;
   if (!isAppleMobile && !canPromptInstall()) return;
@@ -115,8 +115,10 @@ function renderHint(slot: HTMLElement): void {
     ? h(
         'p',
         {},
-        h('strong', {}, 'Dodaj Kartkuj do ekranu początkowego, zanim zaczniesz książkę. '),
-        'W Safari dotknij Udostępnij, potem „Do ekranu początkowego”. Safari i aplikacja z ekranu mają osobną pamięć: książki się między nimi nie przenoszą.',
+        h('strong', {}, started ? 'Dodaj Kartkuj do ekranu początkowego. ' : 'Dodaj Kartkuj do ekranu początkowego, zanim zaczniesz książkę. '),
+        started
+          ? 'W Safari dotknij Udostępnij, potem „Do ekranu początkowego”. Obecne książki zostaną w Safari, aplikacja z ekranu ma osobną pamięć.'
+          : 'W Safari dotknij Udostępnij, potem „Do ekranu początkowego”. Książki z Safari się tam nie przenoszą.',
       )
     : h('p', {}, h('strong', {}, 'Zainstaluj Kartkuj. '), 'Otworzy się na pełnym ekranie i będzie działać bez internetu.');
   slot.append(

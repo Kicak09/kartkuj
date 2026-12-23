@@ -361,6 +361,7 @@ export function bookView(bookId: string, go: (hash: string, replace?: boolean) =
     change(async () => {
       const index = pages.findIndex((p) => p.id === openId);
       const removed = new Set(ids);
+      const from = openId && removed.has(openId) ? openId : null;
       const count = countPages(pages.filter((p) => removed.has(p.id)));
       await db.trashPages(bookId, ids);
       if (openId && removed.has(openId)) {
@@ -371,7 +372,14 @@ export function bookView(bookId: string, go: (hash: string, replace?: boolean) =
       }
       if (selecting) stopSelecting();
       toast(`${pagesText(count)} w koszu.`, {
-        action: { label: 'Cofnij', run: () => void change(() => db.restorePages(bookId, ids)) },
+        action: {
+          label: 'Cofnij',
+          run: () => {
+            const viewing = openId !== null;
+            // Usunięta z podglądu strona wraca na ekran, a nie tylko do książki.
+            void change(() => db.restorePages(bookId, ids)).then(() => viewing && from !== null && go(`${base}/${from}`, true));
+          },
+        },
       });
     });
 
@@ -438,20 +446,6 @@ export function bookView(bookId: string, go: (hash: string, replace?: boolean) =
     body.push(
       h(
         'section',
-        {},
-        fold('Test dużej książki', '',
-        h('p', {}, 'Dodaje sztuczne strony z polskim tekstem, żeby sprawdzić szybkość i zużycie miejsca na tym urządzeniu.'),
-        h(
-          'div',
-          { class: 'button-row' },
-          ...[20, 600].map((n) =>
-            closeAnd(`Dodaj ${pagesText(n)}`, () => add((b, progress, signal) => addTestPages(b, n, progress, signal))),
-          ),
-        ),
-        ),
-      ),
-      h(
-        'section',
         { class: 'panel' },
         closeAnd(
           'Usuń książkę',
@@ -467,6 +461,20 @@ export function bookView(bookId: string, go: (hash: string, replace?: boolean) =
             toast('Książka usunięta.', { travels: true });
           },
           'danger-text',
+        ),
+      ),
+      h(
+        'section',
+        {},
+        fold('Test dużej książki', '',
+        h('p', {}, 'Dodaje sztuczne strony z polskim tekstem, żeby sprawdzić szybkość i zużycie miejsca na tym urządzeniu.'),
+        h(
+          'div',
+          { class: 'button-row' },
+          ...[20, 600].map((n) =>
+            closeAnd(`Dodaj ${pagesText(n)}`, () => add((b, progress, signal) => addTestPages(b, n, progress, signal))),
+          ),
+        ),
         ),
       ),
     );

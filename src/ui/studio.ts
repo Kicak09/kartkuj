@@ -10,7 +10,7 @@ import { stopEngine } from '../ocr/engine';
 import { errorText, formatBytes, plural } from '../util';
 import { Compare } from './compare';
 import { check, segments, slider } from './controls';
-import { rename } from '../nav';
+import { previous as cameFrom, rename } from '../nav';
 import { h, iconButton } from './dom';
 import { editOutline } from './outline-editor';
 import { noticeSlot, toast } from './toast';
@@ -23,7 +23,8 @@ export function studioView(bookId: string, startPage: string | null, exit: (pare
   let book: Book | null = null;
   let pages: PageMeta[] = [];
   let current = startPage;
-  let scope: Scope = 'book';
+  /** Z podglądu strony zmienia się tylko ta strona, z galerii cała książka. */
+  let scope: Scope = startPage && cameFrom() === `#/ksiazka/${bookId}/${startPage}` ? 'page' : 'book';
   let side = 0;
   let images: PageImage[] = [];
   let alive = true;
@@ -198,8 +199,6 @@ export function studioView(bookId: string, startPage: string | null, exit: (pare
     } else {
       book.filters = filters;
       save(() => updateBook(bookId, { filters }));
-      // Bez tego podgląd zdjęcia z własnymi ustawieniami wyglądałby, jakby suwaki nie działały.
-      if (target.filters) toast('To zdjęcie ma własne ustawienia, więc zmiana książki go nie obejmuje.');
     }
     renderControls();
     schedule();
@@ -209,10 +208,29 @@ export function studioView(bookId: string, startPage: string | null, exit: (pare
   function usePreset(id: PresetId): void {
     if (!book) return;
     const old = edited();
-    const manual = presetOf(old) === null;
+    if (presetOf(old) === id) return;
+    const target = page()!;
+    const own = target.filters;
+    const wide = scope === 'book';
     basePreset = id;
     change({ ...PRESETS[id].filters });
-    if (manual) toast(`Ustawienia wyzerowane do zestawu „${PRESETS[id].label}”.`, { action: { label: 'Cofnij', run: () => alive && change(old) } });
+    toast(wide ? 'Zmieniono całą książkę.' : 'Zmieniono tylko to zdjęcie.', {
+      action: {
+        label: 'Cofnij',
+        run: () => {
+          if (!alive || !book) return;
+          if (wide) {
+            book.filters = old;
+            save(() => updateBook(bookId, { filters: old }));
+          } else {
+            target.filters = own;
+            save(() => setFilters(bookId, [target.id], own));
+          }
+          renderControls();
+          schedule();
+        },
+      },
+    });
   }
 
   let searching: AbortController | null = null;
@@ -342,7 +360,7 @@ export function studioView(bookId: string, startPage: string | null, exit: (pare
     scopeNote.replaceChildren();
     if (target.filters) {
       scopeNote.append(
-        h('p', {}, 'To zdjęcie ma własne ustawienia.'),
+        h('p', {}, scope === 'book' ? 'To zdjęcie ma własne ustawienia, więc zmiany książki go nie obejmują.' : 'To zdjęcie ma własne ustawienia.'),
         h('button', { type: 'button', class: 'link', onclick: () => void useForWholeBook() }, 'Zastosuj do całej książki'),
         h('button', { type: 'button', class: 'link', onclick: () => void dropOwn() }, 'Usuń własne'),
       );
@@ -450,7 +468,6 @@ export function studioView(bookId: string, startPage: string | null, exit: (pare
     if (!other) return;
     flush();
     current = other.id;
-    if (scope === 'page' && !other.filters) scope = 'book';
     rename(`${base}/filtry/${other.id}`);
     renderControls();
     schedule();
@@ -480,6 +497,7 @@ export function studioView(bookId: string, startPage: string | null, exit: (pare
     },
     destroy() {
       alive = false;
+      if (searching) toast('Dobieranie ustawień przerwane. Zostały poprzednie.', { long: true });
       searching?.abort();
       flush();
       clearTimeout(renderTimer);

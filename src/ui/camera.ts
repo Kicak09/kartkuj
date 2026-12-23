@@ -5,7 +5,7 @@ import { signalCaptured, signalFailed, unlockSound } from '../feedback';
 import { processImage } from '../imaging/client';
 import type { Point } from '../imaging/geometry';
 import { QUALITY } from '../quality';
-import { readCalibration, readFlag, readTurn, writeCalibration, writeCapture, writeFlag, writeTurn } from '../resume';
+import { readCalibration, readFlag, readTurn, writeCalibration, writeCapture, writeFlag, writePlace, writeTurn } from '../resume';
 import { countPages, numberPages, spreadProfile } from '../spread';
 import type { Book, PageMeta, Rotation } from '../types';
 import { errorText, pagesText, photosText } from '../util';
@@ -17,7 +17,7 @@ import { calibrationPanel } from './calibration';
 import { layer } from '../nav';
 import { ask } from './dialogs';
 import { h, iconButton, tool } from './dom';
-import { noticeSlot, toast } from './toast';
+import { clearNotes, noticeSlot, toast } from './toast';
 import type { View } from './view';
 
 /** Wysokość strony w pikselach, od której drobny druk dobrze się odczytuje. */
@@ -27,6 +27,7 @@ const CROP = 256;
 const FRAME_GAP_MS = 110;
 /** Więcej zdjęć w kolejce do zapisu oznacza, że telefon nie nadąża: automat chwilę czeka. */
 const MAX_BACKLOG = 3;
+const MANUAL_HINT_MS = 6000;
 
 /** Punkt z obróconego kadru w układzie surowego obrazu z aparatu (ułamki 0-1). */
 function unrotate({ x, y }: Point, turn: Rotation): Point {
@@ -54,6 +55,7 @@ export function cameraView(bookId: string, exit: (parent: string) => void, retak
   let torch = false;
   let alive = true;
   let shooting = false;
+  let taken = 0;
   let backlog = 0;
   let queue: Promise<void> = Promise.resolve();
   let metrics: Metrics | null = null;
@@ -67,14 +69,17 @@ export function cameraView(bookId: string, exit: (parent: string) => void, retak
   const flash = h('div', { class: 'finder-flash' });
   const hint = h('p', { class: 'finder-hint', role: 'status' }, 'Włączam aparat');
   const wanted = h('p', { class: 'finder-wanted' });
+  /** Gdy automat długo się waha: zdjęcie zawsze można zrobić samemu. */
+  const manualHint = h('p', { class: 'finder-wanted', hidden: true }, 'Możesz też nacisnąć biały przycisk.');
+  let searchingSince = performance.now();
   /** Jedna krótka linijka zamiast okienka; szczegóły dopiero po dotknięciu. */
   const lowResolution = h('button', { type: 'button', class: 'finder-note', hidden: true, onclick: () => void explainResolution() }, 'Niska rozdzielczość. Co zrobić?');
-  const finder = h('div', { class: 'finder' }, camera.video, overlay, flash, hint, h('div', { class: 'finder-foot' }, noticeSlot(), wanted, lowResolution));
+  const finder = h('div', { class: 'finder' }, camera.video, overlay, flash, hint, h('div', { class: 'finder-foot' }, noticeSlot(), wanted, manualHint, lowResolution));
   const count = h('span', {});
   const lastImage = h('img', { alt: 'Ostatnie zdjęcie' });
   const last = h('button', { type: 'button', class: 'last-shot', onclick: () => void leave() }, lastImage, count);
   const shutter = h('button', { type: 'button', class: 'shutter', 'aria-label': 'Zrób zdjęcie', onclick: () => void shoot() });
-  const repeat = tool('repeat', 'Powtórz', () => void repeatLast());
+  const repeat = tool('repeat', 'Usuń ostatnie', () => void repeatLast());
   const autoButton = h('button', { type: 'button', class: 'switch', onclick: () => setAutomatic(!automatic) });
   const spreadButton = h('button', { type: 'button', class: 'switch', onclick: () => void toggleSpread() });
   const turnButton = iconButton('rotate', 'Obróć zdjęcia o 90°', () => {
@@ -126,6 +131,7 @@ export function cameraView(bookId: string, exit: (parent: string) => void, retak
   }
   function togglePanel(): void {
     if (element.classList.contains('calibrating')) return closePanel();
+    clearNotes();
     element.classList.add('calibrating');
     releasePanel = layer(closePanel);
   }
@@ -143,6 +149,8 @@ export function cameraView(bookId: string, exit: (parent: string) => void, retak
   /** Ekran eksportu od razu dopasowuje ponowne zdjęcia, więc najpierw muszą się zapisać wszystkie. */
   async function leave(): Promise<void> {
     if (retake) await queue;
+    // Galeria otworzy się na nowych zdjęciach, a nie na początku książki.
+    else if (taken > 0) writePlace({ bookId, index: saved.length + backlog - 1 });
     if (alive) exit(base);
   }
 
@@ -297,6 +305,8 @@ export function cameraView(bookId: string, exit: (parent: string) => void, retak
         if (!shooting) {
           decision = automatic ? auto.update(metrics, performance.now(), backlog >= MAX_BACKLOG) : null;
           draw();
+          if (!decision || ['WAITING_FOR_TURN', 'COOLDOWN', 'CAPTURING'].includes(decision.state)) searchingSince = performance.now();
+          manualHint.hidden = performance.now() - searchingSince < MANUAL_HINT_MS;
           panel.show(metrics);
           if (decision?.fire) void shoot();
         }
@@ -367,6 +377,7 @@ export function cameraView(bookId: string, exit: (parent: string) => void, retak
       flash.getAnimations().forEach((animation) => animation.cancel());
       flash.animate([{ opacity: 0.85 }, { opacity: 0 }], { duration: 220 });
       backlog++;
+      taken++;
       const single = QUALITY[quality].profile;
       const profile = capture === 'spread' ? spreadProfile(single) : single;
       const name = `Aparat ${new Date().toLocaleString('pl-PL')}`;
@@ -404,9 +415,9 @@ export function cameraView(bookId: string, exit: (parent: string) => void, retak
     if (page) {
       await trashPages(bookId, [page.id]);
       restart();
-      toast('Ostatnie zdjęcie usunięte. Zrobię tę stronę jeszcze raz.', {
+      toast(automatic ? 'Zdjęcie usunięte. Automat zrobi je jeszcze raz.' : 'Ostatnie zdjęcie usunięte.', {
         action: {
-          label: 'Zostaw stare',
+          label: 'Przywróć',
           run: () =>
             void (async () => {
               await restorePages(bookId, [page.id]);

@@ -10,7 +10,7 @@ import { exportView } from './ui/export';
 import { homeView } from './ui/home';
 import { splitPdfView } from './ui/split-pdf';
 import { studioView } from './ui/studio';
-import { clearNotes, toast } from './ui/toast';
+import { clearNotes, place, toast } from './ui/toast';
 import { watchViewport } from './ui/viewport';
 import type { View } from './ui/view';
 import { errorText } from './util';
@@ -25,6 +25,7 @@ function mount(next: View): Promise<void> {
   view?.destroy();
   view = next;
   root.replaceChildren(next.element);
+  place();
   return next.refresh();
 }
 
@@ -76,5 +77,5 @@ document.addEventListener('visibilitychange', () => {
 
 startPwa();
 watchViewport();
-const place = readPlace();
-startNav(() => void route(), place && `#/ksiazka/${place.bookId}`);
+const last = readPlace();
+startNav(() => void route(), last && `#/ksiazka/${last.bookId}`);

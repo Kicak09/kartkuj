@@ -112,7 +112,7 @@ export class PageViewer {
 
   private toggleZoom(event?: MouseEvent): void {
     const box = this.sheet.getBoundingClientRect();
-    const x = event ? (event.clientX - box.left) / box.width : 0.5;
+    const x = event ? (event.clientX - box.left) / box.width : this.page && isSpread(this.page) ? 0.27 : 0.5; // środek lewej strony, a nie grzbiet
     const y = event ? (event.clientY - box.top) / box.height : 0.5;
     this.setZoom(!this.zoomed);
     this.stage.scrollLeft = x * this.stage.scrollWidth - this.stage.clientWidth / 2;

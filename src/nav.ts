@@ -83,6 +83,9 @@ export function leave(parent: string): void {
   });
 }
 
+/** Adres ekranu, z którego użytkownik tu przyszedł. */
+export const previous = (): string | null => entry().prev;
+
 /** Podmienia adres bez rysowania: ekran sam już pokazuje nową treść. */
 export function rename(hash: string): void {
   whenSettled(() => {
@@ -117,6 +120,8 @@ export function startNav(route: () => void, resume: string | null): void {
   window.addEventListener('popstate', () => {
     const { layers: open } = entry();
     if (returning) returned();
+    // „Dalej” do okna, którego już nie ma: pusty wpis pomijamy.
+    else if (open > layers.length) back();
     else {
       while (layers.length > open) {
         const top = layers.pop()!;

@@ -6,6 +6,8 @@ interface ToastOptions {
   sticky?: boolean;
   /** Dotyczy ekranu, na który aplikacja właśnie przechodzi, więc przeżywa jedną zmianę ekranu. */
   travels?: boolean;
+  /** Dłuższa treść, więcej czasu na przeczytanie. */
+  long?: boolean;
 }
 
 const region = h('div', { class: 'toasts', role: 'status', 'aria-live': 'polite' });
@@ -23,7 +25,7 @@ export function clearNotes(): void {
 }
 
 /** Ustawia komunikat tuż nad dolnymi przyciskami (a poziomo obok nich), żeby żadnego nie zasłonił. */
-function place(): void {
+export function place(): void {
   if (!region.isConnected || region.childElementCount === 0) return;
   region.style.right = region.style.bottom = '';
   const dock = [...document.querySelectorAll<HTMLElement>('#app [data-dock]')].filter((el) => el.offsetWidth > 0).at(-1);
@@ -34,7 +36,7 @@ function place(): void {
 }
 window.addEventListener('resize', place);
 
-export function toast(message: string, { action, sticky, travels }: ToastOptions = {}): void {
+export function toast(message: string, { action, sticky, travels, long }: ToastOptions = {}): void {
   // Ten sam komunikat nie pojawia się dwa razy, a zwykłe zastępują się nawzajem.
   messages().forEach((el) => {
     if (!el.classList.contains('sticky') || el.dataset.message === message) el.remove();
@@ -66,5 +68,5 @@ export function toast(message: string, { action, sticky, travels }: ToastOptions
   if (!region.isConnected) document.body.append(region);
   region.append(el);
   place();
-  if (!sticky) setTimeout(() => el.remove(), action ? 7000 : 3500);
+  if (!sticky) setTimeout(() => el.remove(), action || long ? 7000 : 3500);
 }

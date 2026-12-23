@@ -20,6 +20,7 @@ npm run dev        # praca na komputerze: http://localhost:5173
 npm run build      # typy + gotowa strona w katalogu dist/
 npm run preview    # podgląd zbudowanej wersji razem z trybem offline
 npm test           # galeria, zapis i tryb offline, w Chrome na zbudowanej wersji
+node tests/nawigacja.mjs                       # przyciski powrotu i gest wstecz na telefonie
 ZDJECIA=/katalog node tests/eksport.mjs         # filtry, eksport i cięcie PDF
 node tests/ksiazka.mjs /katalog                 # sztuczna książka o znanej treści
 TRUDNE=1 KSIAZKA=/katalog2 node tests/tekst.mjs  # trudne strony i ponowne zdjęcia (ksiazka.mjs /katalog2 trudne)
@@ -62,6 +63,7 @@ Repozytorium zawiera tylko kod aplikacji. Zdjęcia i książki nie opuszczają u
 | `src/export/plan.ts`, `names.ts` | podział na części i nazwy plików |
 | `src/export/pdf.ts` | składanie PDF-a z gotowych JPEG-ów, bez wczytywania ich do RAM-u |
 | `src/export/split.worker.ts` | dzielenie gotowego PDF-a (`pdf-lib`) |
+| `src/nav.ts` | historia ekranów: „wróć” i gest wstecz prowadzą o jeden poziom wyżej, najpierw zamykając okna |
 | `src/ui/` | ekrany |
 | `sw/sw.js`, `vite.config.ts` | Service Worker; listę plików i wersję wpisuje build |
 

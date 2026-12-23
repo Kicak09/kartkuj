@@ -89,7 +89,7 @@ export function calibrationPanel(
     ...switches.map((s) => s.element),
     fold(
       'Kiedy automat robi zdjęcie',
-      'zaawansowane',
+      '',
       h('p', {}, 'Liczba po lewej to pomiar na żywo, po prawej próg. Czerwony pomiar blokuje zdjęcie.'),
       ...rows.map((r) => r.element),
     ),

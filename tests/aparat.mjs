@@ -48,10 +48,10 @@ for (const [label, size, removePhoto] of [['telefon poziomo', { width: 844, heig
   const count = await shots();
   check(`${label}: kartka co 2 s, 7-9 zdjęć w 15 s`, count >= 7 && count <= 9, `${count}`);
   if (process.env.LOG) console.log(log.map(([t, s]) => `   ${t} ${s}`).join('\n'));
-  await page.getByRole('button', { name: 'Kalibracja automatu' }).click();
+  await page.getByRole('button', { name: 'Ustawienia aparatu' }).click();
   await page.waitForTimeout(600);
   await page.screenshot({ path: `${OUT}/21-kalibracja-${size.width}.png` });
-  await page.getByRole('button', { name: 'Zamknij kalibrację' }).click();
+  await page.getByRole('button', { name: 'Zamknij ustawienia aparatu' }).click();
   await page.getByRole('button', { name: 'Automat', exact: true }).click();
   await page.waitForTimeout(1500);
   const text = async () => Number(/\d+/.exec(await page.locator('.last-shot span').innerText())[0]);
@@ -59,9 +59,9 @@ for (const [label, size, removePhoto] of [['telefon poziomo', { width: 844, heig
   await page.getByRole('button', { name: 'Zrób zdjęcie' }).click();
   await page.waitForTimeout(1500);
   check(`${label}: ręczne zdjęcie`, (await text()) === before + 2);
-  await page.getByRole('button', { name: 'Powtórz' }).click();
+  await page.getByRole('button', { name: 'Usuń ostatnie' }).click();
   await page.waitForTimeout(800);
-  check(`${label}: „Powtórz” usuwa ostatnie jednym dotknięciem`, (await text()) === before);
+  check(`${label}: „Usuń ostatnie” usuwa ostatnie jednym dotknięciem`, (await text()) === before);
   await page.getByRole('button', { name: 'Zakończ fotografowanie' }).click();
   await page.waitForSelector('.cell');
   await page.waitForTimeout(600);

@@ -118,41 +118,59 @@ export interface PartView {
 
 const sharing = canShare();
 
-async function deliver(parts: PartView[], how: 'share' | 'download', buttons: HTMLButtonElement[]): Promise<void> {
-  buttons.forEach((b) => (b.disabled = true));
-  try {
-    if (how === 'download') {
-      for (const part of parts) {
-        download(await toFile(await part.build(), part.fileName));
-        // Przeglądarki gubią pobrania uruchomione w tej samej chwili.
-        if (parts.length > 1) await new Promise((resolve) => setTimeout(resolve, 700));
-      }
-      toast(parts.length === 1 ? 'Plik przekazany do pobrania.' : `Pliki przekazane do pobrania: ${parts.length}.`);
-      return;
-    }
-    const files: File[] = [];
-    for (const part of parts) files.push(await toFile(await part.build(), part.fileName));
-    if ((await share(files)) === 'needs-tap') {
-      toast(files.length === 1 ? 'Plik jest gotowy.' : 'Pliki są gotowe.', {
-        sticky: true,
-        action: { label: 'Udostępnij', run: () => void share(files).catch((error) => toast(errorText(error))) },
-      });
-    }
-  } catch (error) {
-    toast(errorText(error), { sticky: true });
-  } finally {
-    buttons.forEach((b) => (b.disabled = false));
-  }
-}
-
+/**
+ * Przyciski „Udostępnij” i „Pobierz”. `main` wyróżnia pierwszy z nich.
+ * Postęp i prośba o drugie dotknięcie pojawiają się na samym przycisku.
+ */
 export function deliveryButtons(parts: PartView[], suffix: string, enabled: boolean, main = false): HTMLButtonElement[] {
   const buttons: HTMLButtonElement[] = [];
+  /** Złożone pliki, gdy przeglądarka chce jeszcze jednego dotknięcia. */
+  let waiting: File[] | null = null;
+
+  async function deliver(how: 'share' | 'download', say: (text: string | null) => void): Promise<void> {
+    buttons.forEach((b) => (b.disabled = true));
+    const step = (i: number): void => say(parts.length > 1 ? `Składam ${i + 1} z ${parts.length}` : 'Składam plik');
+    try {
+      if (how === 'download') {
+        for (const [i, part] of parts.entries()) {
+          step(i);
+          download(await toFile(await part.build(), part.fileName));
+          // Przeglądarki gubią pobrania uruchomione w tej samej chwili.
+          if (parts.length > 1) await new Promise((resolve) => setTimeout(resolve, 700));
+        }
+        toast(parts.length === 1 ? 'Plik przekazany do pobrania.' : `Pliki przekazane do pobrania: ${parts.length}.`);
+        say(null);
+        return;
+      }
+      const files = waiting ?? [];
+      if (!waiting) {
+        for (const [i, part] of parts.entries()) {
+          step(i);
+          files.push(await toFile(await part.build(), part.fileName));
+        }
+      }
+      waiting = (await share(files)) === 'needs-tap' ? files : null;
+      say(waiting && 'Gotowe, dotknij, żeby udostępnić');
+    } catch (error) {
+      say(null);
+      toast(errorText(error), { sticky: true });
+    } finally {
+      buttons.forEach((b) => (b.disabled = false));
+    }
+  }
+
   const add = (how: 'share' | 'download', label: string): void => {
+    const text = h('span', {}, label + suffix);
     const button = h(
       'button',
-      { type: 'button', class: main && buttons.length === 0 ? 'button primary large' : `button quiet${main ? ' large' : ''}`, disabled: !enabled, onclick: () => void deliver(parts, how, buttons) },
+      {
+        type: 'button',
+        class: main && buttons.length === 0 ? 'button primary large' : `button quiet${main ? ' large' : ''}`,
+        disabled: !enabled,
+        onclick: () => void deliver(how, (message) => (text.textContent = message ?? label + suffix)),
+      },
       icon(how === 'share' ? 'share' : 'save'),
-      label + suffix,
+      text,
     );
     buttons.push(button);
   };
@@ -161,13 +179,13 @@ export function deliveryButtons(parts: PartView[], suffix: string, enabled: bool
   return buttons;
 }
 
-/** Lista gotowych części z przyciskami i śledzeniem wysyłki. */
-export function partList(parts: PartView[], buttonsElsewhere = false): HTMLElement {
+/** Lista gotowych części z przyciskami i śledzeniem wysyłki. `docked`: główny przycisk jest już w pasku na dole ekranu. */
+export function partList(parts: PartView[], docked = false): HTMLElement {
   const ready = parts.length > 0 && parts.every((p) => p.ready);
   return h(
     'div',
     { class: 'parts' },
-    parts.length > 1 && h('div', { class: 'button-row' }, ...deliveryButtons(parts, ' wszystkie', ready)),
+    parts.length > 1 && !docked && h('div', { class: 'button-row' }, ...deliveryButtons(parts, ' wszystkie', ready)),
     ...parts.map((part) => {
       const sent = part.sent;
       const box =
@@ -186,7 +204,7 @@ export function partList(parts: PartView[], buttonsElsewhere = false): HTMLEleme
         h('h3', {}, part.label),
         h('p', { class: 'file-name' }, part.fileName),
         h('p', {}, part.info),
-        !buttonsElsewhere && h('div', { class: 'button-row' }, ...deliveryButtons([part], '', part.ready)),
+        !(docked && parts.length === 1) && h('div', { class: 'button-row' }, ...deliveryButtons([part], '', part.ready)),
         box && h('label', { class: 'check' }, box, h('span', {}, 'Wysłane do LLM')),
       );
       return row;

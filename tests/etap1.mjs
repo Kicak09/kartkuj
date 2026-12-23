@@ -47,6 +47,10 @@ const watch = (page) => {
   page.on('pageerror', (e) => check('brak błędów JS', false, e.message));
   page.on('console', (m) => m.type() === 'error' && console.log('  konsola:', m.text()));
 };
+const addTest = async (page, n) => {
+  await page.getByText('Test dużej książki').click();
+  await button(page, `Dodaj ${n} stron`).click();
+};
 const idle = (page) => page.waitForFunction(() => !document.querySelector('.book.busy'), null, { timeout: 600_000 });
 const button = (page, name) => page.getByRole('button', { name, exact: true }).filter({ visible: true });
 
@@ -80,7 +84,7 @@ if (process.env.PHOTOS) {
   check('import: kolejność według numerów w nazwach', names(s)[1] === 'IMG_2.jpg' && names(s)[9] === 'IMG_10.jpg');
   check('import: orientacja EXIF', s.live[2].height > s.live[2].width);
   await page.screenshot({ path: `${OUT}/04-import.png` });
-  await page.locator('.toast button').click();
+  await page.locator('.toast button').last().click();
 }
 
 // 600 stron
@@ -95,7 +99,7 @@ const heapBefore = await heap();
 let t = Date.now();
 await button(page, 'Ustawienia książki').click();
 await page.screenshot({ path: `${OUT}/05-ustawienia.png` });
-await button(page, 'Dodaj 600 stron').click();
+await addTest(page, 600);
 await page.waitForTimeout(4000);
 await page.screenshot({ path: `${OUT}/06-w-trakcie.png` });
 await idle(page);
@@ -145,11 +149,13 @@ await page.locator('[data-index="4"]').click();
 await page.waitForSelector('.viewer img[src]');
 await page.waitForTimeout(300);
 await page.screenshot({ path: `${OUT}/08-podglad.png` });
-await button(page, 'Później').click();
+await button(page, 'Przenieś').click();
+await button(page, 'O jedno dalej').click();
 await page.getByText('Strona 6 z').waitFor();
 let now = names(await state(page));
 check('strona o jedno miejsce dalej', now[5] === original[4] && now[4] === original[5]);
-await button(page, 'Wcześniej').click();
+await button(page, 'Przenieś').click();
+await button(page, 'O jedno wcześniej').click();
 await page.getByText('Strona 5 z').waitFor();
 await button(page, 'Przenieś').click();
 await page.getByLabel('Nowy numer strony').fill('300');
@@ -199,7 +205,7 @@ check('kosz przywraca na dawne miejsca', JSON.stringify(names(s)) === JSON.strin
 
 // Nagłe zabicie przeglądarki w trakcie dodawania
 await button(page, 'Ustawienia książki').click();
-await button(page, 'Dodaj 600 stron').click();
+await addTest(page, 600);
 await page.waitForFunction(() => /Zapisano (1[2-9]|[2-9]\d) z/.test(document.querySelector('.working').innerText), null, { timeout: 60_000 });
 const seen = Number(/Zapisano (\d+)/.exec(await page.locator('.working').innerText())[1]);
 spawnSync("pkill", ["-9", "-f", "--", `user-data-dir=${profile}`]);
@@ -236,7 +242,7 @@ for (const [title, mode] of [['Źródła i pojęcia', 'Jedna strona'], ['Histori
   await button(page, 'Utwórz książkę').click();
   await page.waitForSelector('.book.no-pages');
   await button(page, 'Ustawienia książki').click();
-  await button(page, 'Dodaj 20 stron').click();
+  await addTest(page, 20);
   await page.waitForSelector('.book.busy');
   await page.getByRole('button', { name: 'Wszystkie książki' }).click();
   await page.locator('.slab', { hasText: title }).getByText('20 stron').waitFor();
@@ -326,7 +332,7 @@ await button(page, 'Nowa książka').click();
 await page.getByLabel('Tytuł książki').fill('Stary Safari');
 await button(page, 'Utwórz książkę').click();
 await button(page, 'Ustawienia książki').click();
-await button(page, 'Dodaj 20 stron').click();
+await addTest(page, 20);
 await page.waitForSelector('.book.busy');
 await idle(page);
 await page.waitForTimeout(500);
