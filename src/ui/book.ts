@@ -1,6 +1,7 @@
 import * as db from '../db';
 import { requestPersistence } from '../device';
 import { addTestPages, importFiles } from '../import';
+import { onSaved, savesLeft } from '../saving';
 import { currentJob, onJobChange, startJob, type Job, type Task } from '../job';
 import { readFlag, readPlace, writeCapture, writeFlag, writePlace } from '../resume';
 import { PRESETS } from '../imaging/filters';
@@ -11,7 +12,7 @@ import { ask, askNumber, bookFields, confirmAction, numberInput } from './dialog
 import { layer } from '../nav';
 import { fold, h, icon, iconButton, tool } from './dom';
 import { PageGrid } from './grid';
-import { noticeSlot, toast } from './toast';
+import { clearNotes, noticeSlot, toast } from './toast';
 import type { View } from './view';
 import { PageViewer } from './viewer';
 
@@ -119,12 +120,13 @@ export function bookView(bookId: string, go: (hash: string, replace?: boolean) =
   );
   const progressBar = h('progress', { max: 1, value: 0 });
   const progressText = h('span', {});
+  const stopButton = h('button', { type: 'button', class: 'button quiet', onclick: () => currentJob()?.stop() }, 'Przerwij');
   const working = h(
     'div',
     { class: 'working', role: 'status' },
     progressText,
     progressBar,
-    h('button', { type: 'button', class: 'button quiet', onclick: () => currentJob()?.stop() }, 'Przerwij'),
+    stopButton,
   );
 
   const trashButton = iconButton('trash', 'Kosz', () => void openTrash());
@@ -233,6 +235,7 @@ export function bookView(bookId: string, go: (hash: string, replace?: boolean) =
   }
 
   function stopSelecting(): void {
+    if (selecting) clearNotes(true);
     release();
     selecting = false;
     selected = new Set();
@@ -260,13 +263,16 @@ export function bookView(bookId: string, go: (hash: string, replace?: boolean) =
   let lastRefresh = 0;
   function renderJob(job: Job | null): void {
     const mine = job?.bookId === bookId;
-    const ended = !mine && element.classList.contains('busy');
-    element.classList.toggle('busy', mine);
+    const saving = savesLeft(bookId);
+    const ended = !mine && saving === 0 && element.classList.contains('busy');
+    element.classList.toggle('busy', mine || saving > 0);
+    stopButton.hidden = !mine;
+    progressBar.hidden = !mine;
     if (mine) {
       progressText.textContent = job.total > 0 ? `Zapisano ${job.done} z ${job.total}` : 'Przygotowuję zdjęcia';
       progressBar.max = job.total || 1;
       progressBar.value = job.done;
-    }
+    } else if (saving > 0) progressText.textContent = `Zapisuję ostatnie zdjęcia z aparatu: ${saving}`;
     // Galeria nadąża za dodawaniem, ale nie częściej niż raz na sekundę.
     if (ended || (mine && Date.now() - lastRefresh > 1000)) {
       lastRefresh = Date.now();
@@ -544,6 +550,12 @@ export function bookView(bookId: string, go: (hash: string, replace?: boolean) =
   };
   document.addEventListener('keydown', onKey);
   const stopWatching = onJobChange(renderJob);
+  // Zdjęcia zrobione tuż przed wyjściem z aparatu dochodzą do galerii, gdy tylko się zapiszą.
+  const stopSaving = onSaved(() => {
+    renderJob(currentJob());
+    if (savesLeft(bookId) > 0) return;
+    void refresh().then(() => alive && openId === null && !selecting && grid.scrollTo(pages.length - 1)).catch((error) => toast(errorText(error)));
+  });
   renderJob(currentJob());
 
   return {
@@ -559,6 +571,7 @@ export function bookView(bookId: string, go: (hash: string, replace?: boolean) =
       viewer.destroy();
       document.removeEventListener('keydown', onKey);
       stopWatching();
+      stopSaving();
     },
   };
 }

@@ -18,8 +18,9 @@ const travelling = new WeakSet<Element>();
 const messages = (): NodeListOf<HTMLElement> => document.querySelectorAll<HTMLElement>('.toast');
 
 /** Komunikat należy do ekranu, na którym się pojawił, i znika razem z nim. */
-export function clearNotes(): void {
+export function clearNotes(keepSticky = false): void {
   messages().forEach((el) => {
+    if (keepSticky && el.classList.contains('sticky')) return;
     if (!travelling.delete(el)) el.remove();
   });
 }

@@ -36,6 +36,15 @@ const at = async (name, wanted) => {
   check(name, now === wanted, now);
 };
 
+// Na żądanie zwalnia obróbkę zdjęć z aparatu, tak jak na starszym telefonie.
+await context.addInitScript(() => {
+  const post = Worker.prototype.postMessage;
+  Worker.prototype.postMessage = function (message, transfer) {
+    if (window.slow && message?.job?.source && message.job.kind !== 'outline') setTimeout(() => post.call(this, message, transfer), 1200);
+    else post.call(this, message, transfer);
+  };
+});
+
 await page.goto('http://localhost:4194/');
 await tap('Nowa książka');
 await page.getByLabel('Tytuł książki').fill('Nawigacja');
@@ -120,6 +129,41 @@ for (const [width, height] of [[932, 430], [1180, 820], [390, 844]]) {
   await page.waitForTimeout(200);
   await tap('Wszystkie książki');
 }
+
+// Wyjście z aparatu, zanim zdjęcia się zapiszą: mają same dojść do galerii i do PDF-a
+await page.locator('.slab').click();
+for (const [exit, name] of [[() => tap('Zakończ fotografowanie'), 'krzyżyk'], [back, 'gest wstecz']]) {
+  await tap('Aparat');
+  const automatic = page.getByRole('button', { name: 'Automat', exact: true });
+  await automatic.click();
+  await page.waitForTimeout(1200);
+  await page.evaluate(() => (window.slow = true));
+  for (let i = 0; i < 3; i++) {
+    await tap('Zrób zdjęcie');
+    await page.waitForTimeout(300);
+  }
+  const counter = await page.locator('.last-shot span').innerText();
+  await exit();
+  await page.waitForSelector('.book.busy');
+  await page.waitForSelector('.book:not(.busy)');
+  await page.waitForTimeout(400);
+  const summary = await page.locator('.book-bar p').innerText();
+  check(`${name}: galeria ma wszystkie zdjęcia z aparatu`, summary.startsWith(counter), `${counter} / ${summary}`);
+  await page.evaluate(() => (window.slow = false));
+}
+await tap('Aparat');
+await page.getByRole('button', { name: 'Automat', exact: true }).click();
+await page.waitForTimeout(1200);
+await page.evaluate(() => (window.slow = true));
+for (let i = 0; i < 2; i++) {
+  await tap('Zrób zdjęcie');
+  await page.waitForTimeout(300);
+}
+const counter = await page.locator('.last-shot span').innerText();
+await page.evaluate(() => (location.hash = location.hash.replace('aparat', 'pdf')));
+await page.getByRole('button', { name: /^(Zrób|Dokończ) PDF$/ }).waitFor();
+const inPdf = await page.locator('.export .bar-title p').innerText();
+check('PDF czeka na zapis ostatnich zdjęć', inPdf.endsWith(counter), `${counter} / ${inPdf}`);
 
 await browser.close();
 console.log(failures === 0 ? '\nWszystko działa.' : `\nBłędy: ${failures}`);

@@ -10,6 +10,7 @@ import { LANGUAGES, stopEngine, type Language } from '../ocr/engine';
 import { averagePageBytes, prepare, readPrepared } from '../export/prepare';
 import { importFiles } from '../import';
 import { startJob } from '../job';
+import { allSaved, savesLeft } from '../saving';
 import { placeRetake } from '../retake';
 import { countPages, isSpread, numberPages, numbersText } from '../spread';
 import type { Book, PageMeta, RenderInfo, TextRecord } from '../types';
@@ -184,6 +185,7 @@ export function exportView(bookId: string, go: (hash: string, replace?: boolean)
     settings,
     partsSection,
   );
+  const dock = h('div', { class: 'export-dock', 'data-dock': '' }, dockText, dockSplit, progress, prepareButton, dockButtons);
   const element: HTMLElement = h(
     'main',
     { class: 'export' },
@@ -195,7 +197,7 @@ export function exportView(bookId: string, go: (hash: string, replace?: boolean)
     ),
     noticeSlot(),
     body,
-    h('div', { class: 'export-dock', 'data-dock': '' }, dockText, dockSplit, progress, prepareButton, dockButtons),
+    dock,
   );
 
   /* ---------- Rysowanie ---------- */
@@ -226,18 +228,20 @@ export function exportView(bookId: string, go: (hash: string, replace?: boolean)
     settings.querySelectorAll<HTMLButtonElement | HTMLInputElement>('.segments button, .figure-modes input').forEach((el) => (el.disabled = running !== null));
     prepareButton.hidden = ready && !running;
     prepareButton.className = `button large ${running ? 'quiet' : 'primary'}`;
-    prepareButton.disabled = fitting || running?.signal.aborted === true;
+    prepareButton.disabled = running?.signal.aborted === true;
+    status.hidden = fitting;
     if (running?.signal.aborted) prepareButton.textContent = 'Przerywam…';
     dockSplit.hidden = ready || running !== null || views.length < 2;
     dockSplit.textContent = `Powstanie ${plural(views.length, 'plik', 'pliki', 'plików')}. Zmień podział`;
     progress.hidden = !running || fitting;
     dockButtons.hidden = !ready || running !== null;
-    dockText.hidden = !running && !ready;
+    dockText.hidden = !running && !ready && unplaced.size === 0;
     if (running) dockText.textContent = fitting ? 'Dopasowuję nowe zdjęcia do stron' : `${done} z ${pages.length} zdjęć${left}. Zostań na tym ekranie.`;
     else if (ready) {
       const weak = isText() ? recognized.flatMap((records) => records ?? []).filter((record) => record.doubtful).length : 0;
       dockText.textContent = `${views.length === 1 ? `Gotowe: ${views[0]!.info.split(', ').at(-1)}` : `Gotowe pliki: ${views.length}`}${weak === 0 ? '' : `. Do sprawdzenia: ${pagesText(weak)}`}`;
     }
+    if (!running && unplaced.size > 0) dockText.textContent = `${unplaced.size === 1 ? '1 nowe zdjęcie czeka' : `Nowe zdjęcia (${unplaced.size}) czekają`} na wskazanie strony, wyżej na tym ekranie.`;
     // Wynik i słabe strony stoją na samej górze, zanim ktoś wyśle plik.
     resultSection.classList.toggle('first', ready || running !== null || retakes.length > 0);
     dockButtons.replaceChildren(
@@ -401,7 +405,8 @@ export function exportView(bookId: string, go: (hash: string, replace?: boolean)
     // Lista pojawia się z gotowymi plikami; wcześniej same nieczynne przyciski byłyby tylko do przewijania.
     const total = sizes.reduce((sum, bytes) => sum + bytes, 0);
     parts.replaceChildren(ready ? partList(views, true) : h('p', {}, `Tu pojawi się gotowy PDF${plan.length === 1 ? '' : ` w ${plan.length} plikach`}, razem około ${formatBytes(total)}.`));
-    renderDock((text ? recognized : prepared).filter(Boolean).length);
+    // W trakcie pracy prawdziwy stan pokazuje pasek postępu, a nie strony wczytane przed startem.
+    renderDock(running && !fitting ? progress.value : (text ? recognized : prepared).filter(Boolean).length);
   }
 
   function renderCuts(starts: number[], total: number): void {
@@ -412,7 +417,10 @@ export function exportView(bookId: string, go: (hash: string, replace?: boolean)
           'li',
           {},
           `Od strony ${page}`,
-          iconButton('close', `Usuń cięcie przed stroną ${page}`, () => void toggleCut(page, false)),
+          iconButton('close', `Usuń cięcie przed stroną ${page}`, () => {
+            void toggleCut(page, false);
+            toast('Cięcie usunięte.', { action: { label: 'Cofnij', run: () => void (alive && toggleCut(page, true)) } });
+          }),
         ),
       ),
     );
@@ -646,6 +654,13 @@ export function exportView(bookId: string, go: (hash: string, replace?: boolean)
     element,
     async refresh() {
       if (book) return;
+      if (savesLeft(bookId) > 0) {
+        summary.textContent = 'Zapisuję ostatnie zdjęcia z aparatu…';
+        body.hidden = dock.hidden = true;
+        await allSaved(bookId);
+        body.hidden = dock.hidden = false;
+        if (!alive || book) return;
+      }
       const [nextBook, nextPages] = await Promise.all([getBook(bookId), listPages(bookId)]);
       if (!alive) return;
       if (!nextBook || nextPages.length === 0) return leave(nextBook ? base : '#/');

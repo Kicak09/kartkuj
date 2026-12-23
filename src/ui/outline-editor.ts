@@ -40,15 +40,20 @@ export async function editOutline(page: PageMeta): Promise<Outline | null | unde
   let points: Outline = page.outline ?? fullFrame(spread);
   let automatic = page.outline === null;
 
+  /** Okno zajmuje cały ekran i zasłania zwykłe komunikaty, więc mówi samo. */
+  const hint = spread ? 'Przeciągnij rogi książki i oba końce linii grzbietu.' : 'Przeciągnij rogi strony.';
+  const guide = h('p', { role: 'status' }, hint);
+  const say = (message: string): void => void (guide.textContent = message);
+
   const detect = async (): Promise<void> => {
     try {
       const { outline, found } = await detectOutline({ source, rotation: page.rotation, spread });
       points = outline;
       automatic = true;
       place();
-      if (!found) toast('Nie widać brzegów kartki. Przeciągnij rogi ręcznie.');
+      say(found ? 'Rogi wykryte. Możesz je jeszcze poprawić.' : 'Nie widać brzegów kartki. Przeciągnij rogi ręcznie.');
     } catch (error) {
-      toast(errorText(error));
+      say(errorText(error));
     }
   };
 
@@ -162,7 +167,7 @@ export async function editOutline(page: PageMeta): Promise<Outline | null | unde
     const dialog = h(
       'dialog',
       { class: 'outline-dialog', 'aria-label': 'Rogi strony' },
-      h('p', {}, spread ? 'Przeciągnij rogi książki i oba końce linii grzbietu.' : 'Przeciągnij rogi strony.'),
+      guide,
       area,
       h(
         'div',
@@ -208,6 +213,6 @@ export async function editOutline(page: PageMeta): Promise<Outline | null | unde
     document.body.append(dialog);
     dialog.showModal();
     observer.observe(area);
-    if (automatic) void detect();
+    if (automatic) void detect().then(() => automatic && guide.textContent?.startsWith('Rogi wykryte') && say(hint));
   });
 }

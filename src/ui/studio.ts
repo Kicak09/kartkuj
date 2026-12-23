@@ -144,6 +144,7 @@ export function studioView(bookId: string, startPage: string | null, exit: (pare
     ),
   );
 
+  const sections = panel.querySelector<HTMLElement>('.studio-sections')!;
   const element = h(
     'main',
     { class: 'studio' },
@@ -257,7 +258,7 @@ export function studioView(bookId: string, startPage: string | null, exit: (pare
       scope = 'book';
       change(result.filters);
       flush();
-      toast(`Dobrane na podstawie ${plural(result.photos, 'zdjęcia', 'zdjęć', 'zdjęć')}. Czytelność: ${percent(result.before)} → ${percent(result.after)}.`, {
+      toast(`Zmieniono całą książkę na podstawie ${plural(result.photos, 'zdjęcia', 'zdjęć', 'zdjęć')}. Czytelność: ${percent(result.before)} → ${percent(result.after)}.`, {
         sticky: true,
         action: {
           label: 'Cofnij',
@@ -368,6 +369,9 @@ export function studioView(bookId: string, startPage: string | null, exit: (pare
     const target = page();
     if (!book || !target) return;
     const filters = edited();
+    // Automat dobiera ustawienia całej książki, więc przy jednym zdjęciu go nie ma.
+    autoBox.hidden = scope === 'page' && !searching;
+    const top = sections.offsetTop;
     scopeButtons.set(scope);
     scopeNote.replaceChildren();
     if (target.filters) {
@@ -385,6 +389,8 @@ export function studioView(bookId: string, startPage: string | null, exit: (pare
         );
       }
     }
+    // Wiersz z zakresem zmienia wysokość: lista zostaje w miejscu, żeby drugie dotknięcie trafiło tam, gdzie pierwsze.
+    sections.scrollTop += sections.offsetTop - top;
     const preset = presetOf(filters);
     if (preset) basePreset = preset;
     resetRow.hidden = preset !== null;

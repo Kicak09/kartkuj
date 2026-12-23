@@ -6,6 +6,7 @@ import { processImage } from '../imaging/client';
 import type { Point } from '../imaging/geometry';
 import { QUALITY } from '../quality';
 import { readCalibration, readFlag, readTurn, writeCalibration, writeCapture, writeFlag, writePlace, writeTurn } from '../resume';
+import { allSaved, enqueueSave } from '../saving';
 import { countPages, numberPages, spreadProfile } from '../spread';
 import type { Book, PageMeta, Rotation } from '../types';
 import { errorText, pagesText, photosText } from '../util';
@@ -57,7 +58,6 @@ export function cameraView(bookId: string, exit: (parent: string) => void, retak
   let shooting = false;
   let taken = 0;
   let backlog = 0;
-  let queue: Promise<void> = Promise.resolve();
   let metrics: Metrics | null = null;
   let decision: Decision | null = null;
   let timer = 0;
@@ -148,7 +148,7 @@ export function cameraView(bookId: string, exit: (parent: string) => void, retak
 
   /** Ekran eksportu od razu dopasowuje ponowne zdjęcia, więc najpierw muszą się zapisać wszystkie. */
   async function leave(): Promise<void> {
-    if (retake) await queue;
+    if (retake) await allSaved(bookId);
     // Galeria otworzy się na nowych zdjęciach, a nie na początku książki.
     else if (taken > 0) writePlace({ bookId, index: saved.length + backlog - 1 });
     if (alive) exit(base);
@@ -382,7 +382,7 @@ export function cameraView(bookId: string, exit: (parent: string) => void, retak
       const profile = capture === 'spread' ? spreadProfile(single) : single;
       const name = `Aparat ${new Date().toLocaleString('pl-PL')}`;
       // Zapis idzie w tle, podgląd i automat pracują dalej.
-      queue = queue.then(async () => {
+      enqueueSave(id, async () => {
         try {
           saved.push(await addPage(id, await processImage(source, profile), name, null, { rotation, layout: capture }, retake));
         } catch (error) {
@@ -410,7 +410,7 @@ export function cameraView(bookId: string, exit: (parent: string) => void, retak
   /** Jedno dotknięcie: ostatnie zdjęcie do kosza i ta sama strona jeszcze raz. */
   async function repeatLast(): Promise<void> {
     repeat.disabled = true;
-    await queue;
+    await allSaved(bookId);
     const page = saved.pop();
     if (page) {
       await trashPages(bookId, [page.id]);
@@ -451,6 +451,8 @@ export function cameraView(bookId: string, exit: (parent: string) => void, retak
   /* ---------- Życie widoku ---------- */
 
   async function refresh(): Promise<void> {
+    // Po szybkim powrocie do aparatu zapisują się jeszcze zdjęcia z poprzedniego razu.
+    if (!book) await allSaved(bookId);
     const [nextBook, pages] = await Promise.all([getBook(bookId), listPages(bookId)]);
     if (!alive) return;
     if (!nextBook) return exit('#/');
