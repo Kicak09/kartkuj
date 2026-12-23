@@ -8,7 +8,7 @@ import { formatBytes, formatWhen, pagesText } from '../util';
 import type { View } from './view';
 import { ask, bookFields } from './dialogs';
 import { h, icon, iconButton } from './dom';
-import { toast } from './toast';
+import { noticeSlot, toast } from './toast';
 
 const CLOTHS = ['cloth-teal', 'cloth-plum', 'cloth-moss', 'cloth-slate'];
 
@@ -19,7 +19,7 @@ export function homeView(go: (hash: string) => void): View {
 
   const newBook = async (): Promise<void> => {
     const fields = bookFields({ title: '', capture: readCapture(), quality: 'high' });
-    const values = await ask({ title: 'Nowa książka', body: fields.nodes, confirm: 'Utwórz książkę', read: fields.read });
+    const values = await ask({ title: 'Nowa książka', body: fields.nodes, confirm: 'Utwórz książkę', typing: true, read: fields.read });
     if (!values) return;
     const book = await createBook(values.title, values.quality, values.capture);
     writeCapture(values.capture);
@@ -29,7 +29,7 @@ export function homeView(go: (hash: string) => void): View {
 
   const refresh = async (): Promise<void> => {
     const books = await listBooks();
-    pile.replaceChildren(...(books.length > 0 ? books.map(slab) : [emptyPile()]));
+    pile.replaceChildren(...(books.length > 0 ? books.map((book) => slab(book, go)) : [emptyPile()]));
     storage.replaceChildren(await storageText(books));
     renderHint(hint);
   };
@@ -45,12 +45,13 @@ export function homeView(go: (hash: string) => void): View {
     'main',
     { class: 'home' },
     h('header', { class: 'home-head' }, h('h1', {}, 'Kartkuj')),
+    noticeSlot(),
     hint,
     pile,
+    storage,
     h(
       'footer',
-      { class: 'home-foot' },
-      storage,
+      { class: 'home-foot', 'data-dock': '' },
       h('button', { type: 'button', class: 'button primary large', onclick: newBook }, icon('add'), 'Nowa książka'),
       h('button', { type: 'button', class: 'link', onclick: () => go('#/rozdziel') }, 'Rozdziel gotowy PDF'),
     ),
@@ -59,7 +60,7 @@ export function homeView(go: (hash: string) => void): View {
 }
 
 /** Książka leżąca na stosie: grubość bloku kartek odpowiada liczbie stron. */
-function slab(book: Book): HTMLElement {
+function slab(book: Book, go: (hash: string) => void): HTMLElement {
   const cloth = CLOTHS[[...book.id].reduce((sum, char) => sum + char.charCodeAt(0), 0) % CLOTHS.length]!;
   const thickness = Math.round(6 + Math.min(90, book.pageCount * 0.11));
   const size = book.bytes > 0 ? `, ${formatBytes(book.bytes)}` : '';
@@ -67,7 +68,14 @@ function slab(book: Book): HTMLElement {
   const status = job?.bookId === book.id ? `Dodawanie: ${job.done} z ${job.total}` : formatWhen(book.updatedAt);
   return h(
     'a',
-    { class: `slab ${cloth}`, href: `#/ksiazka/${book.id}` },
+    {
+      class: `slab ${cloth}`,
+      href: `#/ksiazka/${book.id}`,
+      onclick: (event: Event) => {
+        event.preventDefault();
+        go(`#/ksiazka/${book.id}`);
+      },
+    },
     h('span', { class: 'slab-cover' }, h('strong', {}, book.title)),
     h('span', { class: 'slab-pages', style: `height:${thickness}px`, 'aria-hidden': 'true' }),
     h('span', { class: 'slab-back', 'aria-hidden': 'true' }),

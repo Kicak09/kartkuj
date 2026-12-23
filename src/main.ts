@@ -1,6 +1,7 @@
 import '@fontsource-variable/literata/wght.css';
 import './styles.css';
-import { startPwa } from './pwa';
+import { go, leave, startNav } from './nav';
+import { offerUpdate, startPwa } from './pwa';
 import { readPlace, writePlace } from './resume';
 import { bookView, type BookView } from './ui/book';
 import { cameraView } from './ui/camera';
@@ -10,6 +11,7 @@ import { homeView } from './ui/home';
 import { splitPdfView } from './ui/split-pdf';
 import { studioView } from './ui/studio';
 import { clearNotes, toast } from './ui/toast';
+import { watchViewport } from './ui/viewport';
 import type { View } from './ui/view';
 import { errorText } from './util';
 
@@ -17,14 +19,6 @@ const root = document.getElementById('app')!;
 let view: View | null = null;
 /** Otwarty widok książki: zmiana podglądanej strony nie buduje galerii od nowa. */
 let openBook: { id: string; view: BookView } | null = null;
-
-function go(hash: string, replace = false): void {
-  if (location.hash === hash) return;
-  if (replace) {
-    history.replaceState(null, '', hash);
-    void route();
-  } else location.hash = hash;
-}
 
 function mount(next: View): Promise<void> {
   clearNotes();
@@ -39,23 +33,25 @@ async function route(): Promise<void> {
   try {
     if (section === 'ksiazka' && bookId && !['aparat', 'filtry', 'pdf'].includes(part ?? '')) {
       if (openBook?.id !== bookId) {
-        const next = bookView(bookId, go);
+        const next = bookView(bookId, go, leave);
         openBook = { id: bookId, view: next };
         next.openPage(part || null);
         await mount(next);
+        offerUpdate();
       } else openBook.view.openPage(part || null);
       return;
     }
     openBook = null;
     if (section === 'ksiazka' && bookId) {
-      if (part === 'aparat') await mount(cameraView(bookId, go, pageId === 'ponownie'));
-      else if (part === 'pdf') await mount(exportView(bookId, go));
-      else await mount(studioView(bookId, pageId || null, go));
+      if (part === 'aparat') await mount(cameraView(bookId, leave, pageId === 'ponownie'));
+      else if (part === 'pdf') await mount(exportView(bookId, go, leave));
+      else await mount(studioView(bookId, pageId || null, leave));
       return;
     }
     writePlace(null);
     document.title = 'Kartkuj';
-    await mount(section === 'rozdziel' ? splitPdfView(go) : homeView(go));
+    await mount(section === 'rozdziel' ? splitPdfView(leave) : homeView(go));
+    if (section !== 'rozdziel') offerUpdate();
   } catch (error) {
     showFailure(error);
   }
@@ -74,16 +70,11 @@ function showFailure(error: unknown): void {
   );
 }
 
-window.addEventListener('hashchange', () => void route());
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible') void view?.refresh().catch((error) => toast(errorText(error)));
 });
 
 startPwa();
-// Zimny start bez adresu (ikona na ekranie, zamknięta przeglądarka): wracamy do ostatniej książki.
+watchViewport();
 const place = readPlace();
-if (!location.hash && place) {
-  history.replaceState(null, '', '#/');
-  history.pushState(null, '', `#/ksiazka/${place.bookId}`);
-}
-void route();
+startNav(() => void route(), place && `#/ksiazka/${place.bookId}`);

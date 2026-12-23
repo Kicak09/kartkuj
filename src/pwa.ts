@@ -21,6 +21,24 @@ export async function promptInstall(): Promise<void> {
   listeners.forEach((listener) => listener());
 }
 
+let waiting: ServiceWorker | null = null;
+
+/** Nowa wersja czeka na spokojną chwilę: pasek jest tylko na półce i w galerii, nigdy w aparacie ani podczas eksportu. */
+export function offerUpdate(): void {
+  const worker = waiting;
+  if (!worker || !/^#\/(ksiazka\/[^/]+)?$/.test(location.hash)) return;
+  toast('Jest nowa wersja aplikacji.', {
+    sticky: true,
+    action: {
+      label: 'Odśwież',
+      run: () => {
+        navigator.serviceWorker.addEventListener('controllerchange', () => location.reload(), { once: true });
+        worker.postMessage('SKIP_WAITING');
+      },
+    },
+  });
+}
+
 export function startPwa(): void {
   window.addEventListener('beforeinstallprompt', (event) => {
     event.preventDefault();
@@ -40,16 +58,8 @@ async function register(): Promise<void> {
   try {
     const registration = await navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' });
     const offer = (worker: ServiceWorker): void => {
-      toast('Jest nowa wersja aplikacji.', {
-        sticky: true,
-        action: {
-          label: 'Odśwież',
-          run: () => {
-            navigator.serviceWorker.addEventListener('controllerchange', () => location.reload(), { once: true });
-            worker.postMessage('SKIP_WAITING');
-          },
-        },
-      });
+      waiting = worker;
+      offerUpdate();
     };
     if (registration.waiting && navigator.serviceWorker.controller) offer(registration.waiting);
     registration.addEventListener('updatefound', () => {

@@ -4,6 +4,7 @@ import { fullFrame, type Outline, type Point } from '../imaging/geometry';
 import { isSpread } from '../spread';
 import type { PageMeta } from '../types';
 import { errorText } from '../util';
+import { layer } from '../nav';
 import { h } from './dom';
 import { toast } from './toast';
 
@@ -196,7 +197,9 @@ export async function editOutline(page: PageMeta): Promise<Outline | null | unde
       ),
     );
     const observer = new ResizeObserver(layout);
+    const release = layer(() => dialog.close());
     dialog.addEventListener('close', () => {
+      release();
       observer.disconnect();
       URL.revokeObjectURL(url);
       dialog.remove();

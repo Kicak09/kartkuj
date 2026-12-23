@@ -4,10 +4,11 @@ import type { SplitReply, SplitRequest } from '../export/split.worker';
 import { formatBytes, pagesText } from '../util';
 import { h, icon, iconButton } from './dom';
 import { namingControls, partList, splitControls } from './split-controls';
+import { noticeSlot } from './toast';
 import type { View } from './view';
 
 /** Rozdzielanie gotowego PDF-a z dysku. Działa w całości na urządzeniu. */
-export function splitPdfView(go: (hash: string) => void): View {
+export function splitPdfView(leave: (parent: string) => void): View {
   let worker: Worker | null = null;
   let title = '';
   let total = 0;
@@ -25,6 +26,7 @@ export function splitPdfView(go: (hash: string) => void): View {
       if (file) openFile(file);
     },
   });
+  const chooseButton = h('button', { type: 'button', class: 'button large primary', onclick: () => picker.click() }, icon('pdf'), 'Wybierz plik PDF');
   const status = h('p', { role: 'status' }, 'Wybierz plik PDF. Nic nie jest wysyłane do internetu.');
   const starts = h('input', { type: 'text', inputMode: 'numeric', placeholder: 'np. 15, 40, 72', 'aria-label': 'Strony, od których zaczynają się nowe części' });
   const splitting = splitControls(h('div', { class: 'chips' }, 'Nowe części od stron', starts), (value) => (split = value));
@@ -48,16 +50,17 @@ export function splitPdfView(go: (hash: string) => void): View {
     h(
       'header',
       { class: 'bar' },
-      iconButton('back', 'Wszystkie książki', () => go('#/')),
+      iconButton('back', 'Wszystkie książki', () => leave('#/')),
       h('div', { class: 'bar-title' }, h('h1', {}, 'Rozdziel gotowy PDF')),
     ),
+    noticeSlot(),
     h(
       'div',
       { class: 'export-body' },
       h(
         'div',
         {},
-        h('section', { class: 'export-section' }, status, h('button', { type: 'button', class: 'button quiet', onclick: () => picker.click() }, icon('pdf'), 'Wybierz plik PDF')),
+        h('section', { class: 'export-section' }, status, chooseButton),
         settings,
       ),
       parts,
@@ -98,6 +101,7 @@ export function splitPdfView(go: (hash: string) => void): View {
         status.textContent = `${file.name}: ${pagesText(total)}, ${formatBytes(file.size)}.`;
         names.set(naming, title);
         settings.hidden = false;
+        chooseButton.className = 'button quiet';
         splitButton.disabled = false;
         return;
       case 'part':

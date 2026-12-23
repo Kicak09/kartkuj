@@ -72,3 +72,13 @@ export function iconButton(name: IconName, label: string, run: () => void, cls =
     icon(name),
   );
 }
+
+/** Zwijana grupa rzadziej używanych opcji. W nagłówku widać obecne ustawienie. */
+export function fold(label: string, value: string | HTMLElement, ...children: Child[]): HTMLDetailsElement {
+  return h(
+    'details',
+    { class: 'fold' },
+    h('summary', {}, h('span', { class: 'fold-label' }, label), typeof value === 'string' ? h('span', { class: 'fold-value' }, value) : value, icon('next')),
+    h('div', { class: 'fold-body' }, ...children),
+  );
+}

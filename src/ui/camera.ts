@@ -5,7 +5,7 @@ import { signalCaptured, signalFailed, unlockSound } from '../feedback';
 import { processImage } from '../imaging/client';
 import type { Point } from '../imaging/geometry';
 import { QUALITY } from '../quality';
-import { readCalibration, readTurn, writeCalibration, writeCapture, writeTurn } from '../resume';
+import { readCalibration, readFlag, readTurn, writeCalibration, writeCapture, writeFlag, writeTurn } from '../resume';
 import { countPages, numberPages, spreadProfile } from '../spread';
 import type { Book, PageMeta, Rotation } from '../types';
 import { errorText, pagesText, photosText } from '../util';
@@ -14,8 +14,10 @@ import { Analysis } from '../vision/client';
 import type { Metrics } from '../vision/frame';
 import type { Pixels } from '../vision/gray';
 import { calibrationPanel } from './calibration';
+import { layer } from '../nav';
+import { ask } from './dialogs';
 import { h, iconButton, tool } from './dom';
-import { toast } from './toast';
+import { noticeSlot, toast } from './toast';
 import type { View } from './view';
 
 /** Wysokość strony w pikselach, od której drobny druk dobrze się odczytuje. */
@@ -37,7 +39,7 @@ function unrotate({ x, y }: Point, turn: Rotation): Point {
 }
 
 /** `retake`: ponowne zdjęcia stron, które już są w książce. Miejsce znajdzie im ekran eksportu. */
-export function cameraView(bookId: string, go: (hash: string, replace?: boolean) => void, retake = false): View {
+export function cameraView(bookId: string, exit: (parent: string) => void, retake = false): View {
   const base = `#/ksiazka/${bookId}${retake ? '/pdf' : ''}`;
   const camera = new Camera();
   const analysis = new Analysis();
@@ -65,7 +67,9 @@ export function cameraView(bookId: string, go: (hash: string, replace?: boolean)
   const flash = h('div', { class: 'finder-flash' });
   const hint = h('p', { class: 'finder-hint', role: 'status' }, 'Włączam aparat');
   const wanted = h('p', { class: 'finder-wanted' });
-  const finder = h('div', { class: 'finder' }, camera.video, overlay, flash, hint, wanted);
+  /** Jedna krótka linijka zamiast okienka; szczegóły dopiero po dotknięciu. */
+  const lowResolution = h('button', { type: 'button', class: 'finder-note', hidden: true, onclick: () => void explainResolution() }, 'Niska rozdzielczość. Co zrobić?');
+  const finder = h('div', { class: 'finder' }, camera.video, overlay, flash, hint, h('div', { class: 'finder-foot' }, noticeSlot(), wanted, lowResolution));
   const count = h('span', {});
   const lastImage = h('img', { alt: 'Ostatnie zdjęcie' });
   const last = h('button', { type: 'button', class: 'last-shot', onclick: () => void leave() }, lastImage, count);
@@ -91,7 +95,7 @@ export function cameraView(bookId: string, go: (hash: string, replace?: boolean)
       Object.assign(calibration, DEFAULT_CALIBRATION);
       writeCalibration(null);
     },
-    close: () => element.classList.remove('calibrating'),
+    close: () => closePanel(),
     restartCamera: () => void startCamera(),
   });
   const failure = h('div', { class: 'camera-failure' });
@@ -108,12 +112,23 @@ export function cameraView(bookId: string, go: (hash: string, replace?: boolean)
       spreadButton,
       turnButton,
       torchButton,
-      iconButton('settings', 'Kalibracja automatu', () => element.classList.toggle('calibrating')),
+      iconButton('settings', 'Ustawienia aparatu', () => togglePanel()),
     ),
-    h('div', { class: 'camera-bottom' }, last, shutter, repeat),
+    h('div', { class: 'camera-bottom', 'data-dock': '' }, last, shutter, repeat),
     panel.element,
   );
   unlockSound();
+
+  let releasePanel = (): void => undefined;
+  function closePanel(): void {
+    element.classList.remove('calibrating');
+    releasePanel();
+  }
+  function togglePanel(): void {
+    if (element.classList.contains('calibrating')) return closePanel();
+    element.classList.add('calibrating');
+    releasePanel = layer(closePanel);
+  }
 
   function renderControls(): void {
     if (!book) return;
@@ -128,7 +143,7 @@ export function cameraView(bookId: string, go: (hash: string, replace?: boolean)
   /** Ekran eksportu od razu dopasowuje ponowne zdjęcia, więc najpierw muszą się zapisać wszystkie. */
   async function leave(): Promise<void> {
     if (retake) await queue;
-    if (alive) go(base);
+    if (alive) exit(base);
   }
 
   async function showWanted(pages: PageMeta[]): Promise<void> {
@@ -158,7 +173,7 @@ export function cameraView(bookId: string, go: (hash: string, replace?: boolean)
       await camera.start(calibration.fullPhoto);
       if (!alive) return camera.stop();
       torchButton.hidden = !camera.hasTorch;
-      warnResolution();
+      hintResolution();
       restart();
       void loop();
     } catch (error) {
@@ -166,28 +181,50 @@ export function cameraView(bookId: string, go: (hash: string, replace?: boolean)
       failure.replaceChildren(
         h('p', {}, errorText(error)),
         h('button', { type: 'button', class: 'button primary', onclick: () => void startCamera() }, 'Spróbuj ponownie'),
-        h('button', { type: 'button', class: 'button quiet', onclick: () => void leave() }, 'Wróć i dodaj zdjęcia z galerii'),
+        h('button', { type: 'button', class: 'button quiet', onclick: () => void leave() }, 'Wróć do książki'),
       );
     }
   }
 
-  /** Ostrzega, gdy aparat daje za mało pikseli na stronę, żeby drobny druk dobrze się odczytał. */
-  function warnResolution(): void {
+  /** Wysokość strony na zdjęciu w pikselach, gdy jest za mała na drobny druk; inaczej null. */
+  function smallPage(): number | null {
+    const { width, height } = camera.shotSize;
+    if (!book || !width || !height) return null;
+    // Kartka zajmuje zwykle ok. 85% kadru; na rozkładówce strona ma wysokość krótszego boku.
+    const page = Math.round((book.capture === 'spread' ? Math.min(width, height) : Math.max(width, height)) * 0.85);
+    return page < MIN_PAGE_EDGE ? page : null;
+  }
+
+  const resolutionFlag = (): string => `lowResolution.${book!.capture}`;
+  /** Podpowiedź pojawia się raz dla każdego trybu i znika po pierwszym zdjęciu. */
+  function hintResolution(): void {
+    lowResolution.hidden = smallPage() === null || readFlag(resolutionFlag());
+  }
+
+  function dropResolutionHint(): void {
+    if (lowResolution.hidden) return;
+    lowResolution.hidden = true;
+    writeFlag(resolutionFlag());
+  }
+
+  async function explainResolution(): Promise<void> {
     if (!book) return;
     const { width, height } = camera.shotSize;
-    if (!width || !height) return;
-    const long = Math.max(width, height);
-    const short = Math.min(width, height);
-    // Kartka zajmuje zwykle ok. 85% kadru; na rozkładówce strona ma wysokość krótszego boku.
-    const page = Math.round((book.capture === 'spread' ? short : long) * 0.85);
-    if (page >= MIN_PAGE_EDGE) return;
     const advice =
       book.capture === 'spread'
-        ? 'Fotografuj po jednej stronie albo dodaj zdjęcia zrobione aparatem systemowym (Dodaj z galerii).'
-        : 'Dodaj zdjęcia zrobione aparatem systemowym (Dodaj z galerii): mają kilka razy więcej pikseli.';
-    toast(`Aparat w przeglądarce daje tylko ${width} × ${height} px, więc strona wyjdzie na ok. ${page} px wysokości. Drobne litery mogą się źle odczytać. ${advice}`, {
-      sticky: true,
+        ? 'Fotografuj po jednej stronie albo zrób zdjęcia zwykłym aparatem telefonu i dodaj je przyciskiem „Z galerii”.'
+        : 'Zdjęcia ze zwykłego aparatu telefonu mają kilka razy więcej pikseli. Dodasz je przyciskiem „Z galerii”.';
+    await ask({
+      title: 'Niska rozdzielczość',
+      body: [
+        h('p', {}, `Aparat w przeglądarce daje tu ${width} × ${height} px, czyli około ${smallPage()} px na wysokość strony. Zwykły tekst będzie czytelny, ale drobne przypisy mogą się źle odczytać.`),
+        h('p', {}, advice),
+      ],
+      confirm: 'Rozumiem',
+      info: true,
+      read: () => true,
     });
+    dropResolutionHint();
   }
 
   /** Po zmianie trybu, obrotu lub po powtórzeniu zaczynamy szukać strony od nowa. */
@@ -326,6 +363,7 @@ export function cameraView(bookId: string, go: (hash: string, replace?: boolean)
       analysis.remember();
       auto.captured(performance.now());
       signalCaptured(calibration.sound);
+      dropResolutionHint();
       flash.getAnimations().forEach((animation) => animation.cancel());
       flash.animate([{ opacity: 0.85 }, { opacity: 0 }], { duration: 220 });
       backlog++;
@@ -393,6 +431,7 @@ export function cameraView(bookId: string, go: (hash: string, replace?: boolean)
     if (!book) return;
     book.capture = book.capture === 'spread' ? 'single' : 'spread';
     writeCapture(book.capture);
+    hintResolution();
     restart();
     renderControls();
     await updateBook(bookId, { capture: book.capture });
@@ -403,7 +442,7 @@ export function cameraView(bookId: string, go: (hash: string, replace?: boolean)
   async function refresh(): Promise<void> {
     const [nextBook, pages] = await Promise.all([getBook(bookId), listPages(bookId)]);
     if (!alive) return;
-    if (!nextBook) return go('#/', true);
+    if (!nextBook) return exit('#/');
     const first = book === null;
     book = nextBook;
     saved = retake ? pages.filter((page) => page.retake) : pages;

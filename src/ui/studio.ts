@@ -10,15 +10,16 @@ import { stopEngine } from '../ocr/engine';
 import { errorText, formatBytes, plural } from '../util';
 import { Compare } from './compare';
 import { check, segments, slider } from './controls';
+import { rename } from '../nav';
 import { h, iconButton } from './dom';
 import { editOutline } from './outline-editor';
-import { toast } from './toast';
+import { noticeSlot, toast } from './toast';
 import type { View } from './view';
 
 type Scope = 'book' | 'page';
 type Tab = 'preset' | 'tone' | 'shape' | 'file';
 
-export function studioView(bookId: string, startPage: string | null, go: (hash: string, replace?: boolean) => void): View {
+export function studioView(bookId: string, startPage: string | null, exit: (parent: string) => void): View {
   let book: Book | null = null;
   let pages: PageMeta[] = [];
   let current = startPage;
@@ -47,7 +48,7 @@ export function studioView(bookId: string, startPage: string | null, go: (hash: 
 
   const scopeButtons = segments<Scope>(
     'Zakres zmian',
-    [{ id: 'book', label: 'Cała książka' }, { id: 'page', label: 'Tylko to zdjęcie' }],
+    [{ id: 'book', label: 'Cała książka' }, { id: 'page', label: 'To zdjęcie' }],
     (id) => {
       scope = id;
       renderControls();
@@ -76,7 +77,7 @@ export function studioView(bookId: string, startPage: string | null, go: (hash: 
     'div',
     { class: 'reset-row' },
     resetText,
-    h('button', { type: 'button', class: 'button quiet', onclick: () => usePreset(basePreset) }, 'Przywróć preset'),
+    h('button', { type: 'button', class: 'button quiet', onclick: () => usePreset(basePreset) }, 'Przywróć zestaw'),
   );
   const modeButtons = segments<ColorMode>(
     'Kolor',
@@ -115,18 +116,18 @@ export function studioView(bookId: string, startPage: string | null, go: (hash: 
     h('section', { class: 'studio-section', 'data-tab': tab }, h('h2', {}, label), ...children);
   const tabs = segments<Tab>(
     'Ustawienia',
-    [{ id: 'preset', label: 'Presety' }, { id: 'tone', label: 'Obraz' }, { id: 'shape', label: 'Kształt' }, { id: 'file', label: 'Plik' }],
+    [{ id: 'preset', label: 'Zestawy' }, { id: 'tone', label: 'Obraz' }, { id: 'shape', label: 'Kształt' }, { id: 'file', label: 'Plik' }],
     (id) => openTab(id),
   );
   const panel = h(
     'div',
-    { class: 'studio-panel' },
+    { class: 'studio-panel', 'data-dock': '' },
     h('div', { class: 'studio-scope' }, scopeButtons.element, scopeNote),
     h('div', { class: 'studio-tabs' }, tabs.element),
     h(
       'div',
       { class: 'studio-sections' },
-      section('preset', 'Presety', autoBox, ...presetButtons.map((p) => p.button)),
+      section('preset', 'Zestawy', autoBox, ...presetButtons.map((p) => p.button)),
       section('tone', 'Obraz', resetRow, modeButtons.element, modeNote, ...pick(TONE_CONTROLS)),
       section(
         'shape',
@@ -151,11 +152,12 @@ export function studioView(bookId: string, startPage: string | null, go: (hash: 
       h(
         'header',
         { class: 'bar' },
-        iconButton('back', 'Wróć do książki', () => go(base)),
+        iconButton('back', 'Wróć do książki', () => exit(base)),
         h('div', { class: 'bar-title' }, title, weight),
         previous,
         next,
       ),
+      noticeSlot(),
       compare.element,
     ),
     panel,
@@ -210,7 +212,7 @@ export function studioView(bookId: string, startPage: string | null, go: (hash: 
     const manual = presetOf(old) === null;
     basePreset = id;
     change({ ...PRESETS[id].filters });
-    if (manual) toast(`Ustawienia wyzerowane do presetu „${PRESETS[id].label}”.`, { action: { label: 'Cofnij', run: () => alive && change(old) } });
+    if (manual) toast(`Ustawienia wyzerowane do zestawu „${PRESETS[id].label}”.`, { action: { label: 'Cofnij', run: () => alive && change(old) } });
   }
 
   let searching: AbortController | null = null;
@@ -348,7 +350,7 @@ export function studioView(bookId: string, startPage: string | null, go: (hash: 
     const preset = presetOf(filters);
     if (preset) basePreset = preset;
     resetRow.hidden = preset !== null;
-    resetText.textContent = `Zmienione względem presetu „${PRESETS[basePreset].label}”.`;
+    resetText.textContent = `Zmienione względem zestawu „${PRESETS[basePreset].label}”.`;
     presetButtons.forEach(({ id, button }) => button.setAttribute('aria-pressed', String(id === preset)));
     modeButtons.set(filters.mode);
     modeNote.hidden = filters.mode !== 'binary';
@@ -384,7 +386,7 @@ export function studioView(bookId: string, startPage: string | null, go: (hash: 
     if (!image) return;
     sideButtons.set(side === 1 && images.length > 1 ? '1' : '0');
     compare.show(image);
-    weight.textContent = `${image.width} × ${image.height} px, ${formatBytes(image.image.size)}`;
+    weight.textContent = `Zapisuje się samo · ${formatBytes(image.image.size)}`;
   }
 
   let renderTimer = 0;
@@ -449,7 +451,7 @@ export function studioView(bookId: string, startPage: string | null, go: (hash: 
     flush();
     current = other.id;
     if (scope === 'page' && !other.filters) scope = 'book';
-    history.replaceState(null, '', `${base}/filtry/${other.id}`);
+    rename(`${base}/filtry/${other.id}`);
     renderControls();
     schedule();
   }
@@ -458,7 +460,7 @@ export function studioView(bookId: string, startPage: string | null, go: (hash: 
     if (document.querySelector('dialog[open]') || (event.target as HTMLElement).closest('input, [role=slider]')) return;
     if (event.key === 'ArrowLeft') step(-1);
     else if (event.key === 'ArrowRight') step(1);
-    else if (event.key === 'Escape') go(base);
+    else if (event.key === 'Escape') exit(base);
   };
   document.addEventListener('keydown', onKey);
 
@@ -468,7 +470,7 @@ export function studioView(bookId: string, startPage: string | null, go: (hash: 
       if (book) return; // powrót z tła: stan jest w pamięci, a niezapisany suwak nie może przepaść
       const [nextBook, nextPages] = await Promise.all([getBook(bookId), listPages(bookId)]);
       if (!alive) return;
-      if (!nextBook || nextPages.length === 0) return go(nextBook ? base : '#/', true);
+      if (!nextBook || nextPages.length === 0) return exit(nextBook ? base : '#/');
       book = nextBook;
       pages = nextPages;
       if (page()?.filters) scope = 'page';

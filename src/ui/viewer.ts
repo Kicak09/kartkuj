@@ -7,7 +7,6 @@ import { h, icon, iconButton, tool } from './dom';
 interface ViewerEvents {
   step(by: 1 | -1): void;
   close(): void;
-  shift(by: 1 | -1): void;
   move(): void;
   rotate(): void;
   setSpread(on: boolean): void;
@@ -25,8 +24,6 @@ export class PageViewer {
   private readonly details = h('p', {});
   private readonly previous: HTMLButtonElement;
   private readonly following: HTMLButtonElement;
-  private readonly earlier: HTMLButtonElement;
-  private readonly later: HTMLButtonElement;
   private readonly zoomButton: HTMLButtonElement;
   private readonly spreadButton: HTMLButtonElement;
   private page: PageMeta | null = null;
@@ -39,8 +36,6 @@ export class PageViewer {
     this.stage = h('div', { class: 'stage', ondblclick: (e: MouseEvent) => this.toggleZoom(e) }, this.sheet);
     this.previous = iconButton('back', 'Poprzednia strona', () => events.step(-1), 'turn turn-back');
     this.following = iconButton('next', 'Następna strona', () => events.step(1), 'turn turn-next');
-    this.earlier = tool('back', 'Wcześniej', () => events.shift(-1));
-    this.later = tool('next', 'Później', () => events.shift(1));
     this.spreadButton = tool('spread', '2 strony', () => this.page && events.setSpread(!isSpread(this.page)));
     this.zoomButton = iconButton('zoom', 'Powiększ do 100%', () => this.toggleZoom());
     this.element = h(
@@ -51,15 +46,13 @@ export class PageViewer {
         { class: 'bar' },
         iconButton('close', 'Zamknij podgląd', events.close, 'viewer-close'),
         h('div', { class: 'bar-title' }, this.heading, this.details),
-        iconButton('filters', 'Filtry i kształt tej strony', events.filters),
         this.zoomButton,
       ),
       h('div', { class: 'stage-frame' }, this.stage, this.previous, this.following),
       h(
         'div',
-        { class: 'tools' },
-        this.earlier,
-        this.later,
+        { class: 'tools', 'data-dock': '' },
+        tool('filters', 'Filtry', events.filters),
         tool('move', 'Przenieś', events.move),
         tool('rotate', 'Obróć', events.rotate),
         this.spreadButton,
@@ -88,8 +81,8 @@ export class PageViewer {
     this.heading.textContent = `${numbers.includes('–') ? 'Strony' : 'Strona'} ${numbers} z ${all.at(-1)!.to}`;
     this.details.textContent = `${page.width} × ${page.height} px, ${formatBytes(page.bytes)}`;
     this.image.alt = this.heading.textContent;
-    this.previous.disabled = this.earlier.disabled = index === 0;
-    this.following.disabled = this.later.disabled = index === all.length - 1;
+    this.previous.disabled = index === 0;
+    this.following.disabled = index === all.length - 1;
     if (!changed) return this.fit();
     this.setZoom(false);
     const blob = await getMaster(page.id).catch(() => undefined);

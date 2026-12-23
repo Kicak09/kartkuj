@@ -127,6 +127,7 @@ async function deliver(parts: PartView[], how: 'share' | 'download', buttons: HT
         // Przeglądarki gubią pobrania uruchomione w tej samej chwili.
         if (parts.length > 1) await new Promise((resolve) => setTimeout(resolve, 700));
       }
+      toast(parts.length === 1 ? 'Plik przekazany do pobrania.' : `Pliki przekazane do pobrania: ${parts.length}.`);
       return;
     }
     const files: File[] = [];
@@ -144,12 +145,12 @@ async function deliver(parts: PartView[], how: 'share' | 'download', buttons: HT
   }
 }
 
-function deliveryButtons(parts: PartView[], suffix: string, enabled: boolean): HTMLButtonElement[] {
+export function deliveryButtons(parts: PartView[], suffix: string, enabled: boolean, main = false): HTMLButtonElement[] {
   const buttons: HTMLButtonElement[] = [];
   const add = (how: 'share' | 'download', label: string): void => {
     const button = h(
       'button',
-      { type: 'button', class: 'button quiet', disabled: !enabled, onclick: () => void deliver(parts, how, buttons) },
+      { type: 'button', class: main && buttons.length === 0 ? 'button primary large' : `button quiet${main ? ' large' : ''}`, disabled: !enabled, onclick: () => void deliver(parts, how, buttons) },
       icon(how === 'share' ? 'share' : 'save'),
       label + suffix,
     );
@@ -161,7 +162,7 @@ function deliveryButtons(parts: PartView[], suffix: string, enabled: boolean): H
 }
 
 /** Lista gotowych części z przyciskami i śledzeniem wysyłki. */
-export function partList(parts: PartView[]): HTMLElement {
+export function partList(parts: PartView[], buttonsElsewhere = false): HTMLElement {
   const ready = parts.length > 0 && parts.every((p) => p.ready);
   return h(
     'div',
@@ -185,10 +186,21 @@ export function partList(parts: PartView[]): HTMLElement {
         h('h3', {}, part.label),
         h('p', { class: 'file-name' }, part.fileName),
         h('p', {}, part.info),
-        h('div', { class: 'button-row' }, ...deliveryButtons([part], '', part.ready)),
+        !buttonsElsewhere && h('div', { class: 'button-row' }, ...deliveryButtons([part], '', part.ready)),
         box && h('label', { class: 'check' }, box, h('span', {}, 'Wysłane do LLM')),
       );
       return row;
     }),
   );
+}
+
+/** Obecny podział jednym zdaniem, do nagłówka zwiniętych opcji. */
+export function splitText(split: Split): string {
+  switch (split.mode) {
+    case 'whole': return 'jeden plik';
+    case 'pages': return `co ${split.pages} stron`;
+    case 'size': return `do ${split.megabytes} MB`;
+    case 'equal': return `równe części: ${split.parts}`;
+    case 'manual': return 'ręczne cięcia';
+  }
 }

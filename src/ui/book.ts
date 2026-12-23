@@ -8,9 +8,10 @@ import { countPages, numberPages, numbersText } from '../spread';
 import type { Book, PageMeta } from '../types';
 import { errorText, formatBytes, pagesText, photosText } from '../util';
 import { ask, askNumber, bookFields, confirmAction, numberInput } from './dialogs';
-import { h, icon, iconButton, tool } from './dom';
+import { layer } from '../nav';
+import { fold, h, icon, iconButton, tool } from './dom';
 import { PageGrid } from './grid';
-import { toast } from './toast';
+import { noticeSlot, toast } from './toast';
 import type { View } from './view';
 import { PageViewer } from './viewer';
 
@@ -18,12 +19,13 @@ export interface BookView extends View {
   openPage(pageId: string | null): void;
 }
 
-export function bookView(bookId: string, go: (hash: string, replace?: boolean) => void): BookView {
+export function bookView(bookId: string, go: (hash: string, replace?: boolean) => void, leave: (parent: string) => void): BookView {
   let book: Book | null = null;
   let pages: PageMeta[] = [];
   let openId: string | null = null;
   let selecting = false;
   let selected = new Set<string>();
+  let release = (): void => undefined;
   let alive = true;
   let restored = false;
 
@@ -60,8 +62,7 @@ export function bookView(bookId: string, go: (hash: string, replace?: boolean) =
   });
   const viewer = new PageViewer({
     step: (by) => step(by),
-    close: () => go(base, true),
-    shift: (by) => void shiftPage(by),
+    close: () => leave(base),
     move: () => openId && void moveTo([openId]),
     rotate: () => openId && void rotate([openId]),
     setSpread: (on) => openId && void change(() => db.setLayout(bookId, [openId!], on ? 'spread' : 'single')),
@@ -78,7 +79,7 @@ export function bookView(bookId: string, go: (hash: string, replace?: boolean) =
 
   const normalTools = h(
     'div',
-    { class: 'tools' },
+    { class: 'tools', 'data-dock': '' },
     tool('select', 'Zaznacz', () => startSelecting([]), 'needs-pages'),
     tool('photos', 'Z galerii', () => picker.click()),
     h('button', { type: 'button', class: 'button primary large', onclick: () => go(`${base}/aparat`) }, icon('camera'), 'Aparat'),
@@ -88,7 +89,7 @@ export function bookView(bookId: string, go: (hash: string, replace?: boolean) =
   const selectionCount = h('strong', {});
   const selectionTools = h(
     'div',
-    { class: 'tools' },
+    { class: 'tools', 'data-dock': '' },
     tool('range', 'Zakres', () => void selectRange()),
     tool('move', 'Przenieś', () => void moveTo([...selected]), 'needs-selection'),
     tool('rotate', 'Obróć', () => void rotate([...selected]), 'needs-selection'),
@@ -133,11 +134,12 @@ export function bookView(bookId: string, go: (hash: string, replace?: boolean) =
       h(
         'header',
         { class: 'bar book-bar' },
-        iconButton('back', 'Wszystkie książki', () => go('#/')),
+        iconButton('back', 'Wszystkie książki', () => leave('#/')),
         h('div', { class: 'bar-title' }, title, summary),
         iconButton('settings', 'Ustawienia książki', () => void settings()),
       ),
       selectionBar,
+      noticeSlot(),
       grid.element,
       empty,
       working,
@@ -154,7 +156,7 @@ export function bookView(bookId: string, go: (hash: string, replace?: boolean) =
     const [nextBook, nextPages] = await Promise.all([db.getBook(bookId), db.listPages(bookId)]);
     if (!alive) return;
     if (!nextBook) {
-      go('#/', true);
+      leave('#/');
       return;
     }
     book = nextBook;
@@ -208,7 +210,7 @@ export function bookView(bookId: string, go: (hash: string, replace?: boolean) =
   function renderViewer(): void {
     const index = pages.findIndex((p) => p.id === openId);
     if (openId !== null && index < 0 && book) {
-      go(base, true);
+      leave(base);
       return;
     }
     element.classList.toggle('viewing', index >= 0);
@@ -218,12 +220,14 @@ export function bookView(bookId: string, go: (hash: string, replace?: boolean) =
 
   function startSelecting(ids: string[]): void {
     if (pages.length === 0) return;
+    if (!selecting) release = layer(stopSelecting);
     selecting = true;
     selected = new Set(ids);
     renderSelection();
   }
 
   function stopSelecting(): void {
+    release();
     selecting = false;
     selected = new Set();
     renderSelection();
@@ -270,11 +274,15 @@ export function bookView(bookId: string, go: (hash: string, replace?: boolean) =
   }
 
   /** Strona o jedno miejsce wcześniej lub później. */
-  const shiftPage = (by: 1 | -1): Promise<void> =>
+  const shiftPage = (id: string, by: 1 | -1): Promise<void> =>
     change(async () => {
-      const index = pages.findIndex((p) => p.id === openId);
+      const index = pages.findIndex((p) => p.id === id);
       if (index < 0 || !pages[index + by]) return;
-      await db.movePages(bookId, [pages[index]!.id], pages[by === 1 ? index + 2 : index - 1]?.id ?? null);
+      const snapshot = await db.movePages(bookId, [id], pages[by === 1 ? index + 2 : index - 1]?.id ?? null);
+      if (selecting) stopSelecting();
+      toast(by === 1 ? 'Przesunięto o jedno miejsce dalej.' : 'Przesunięto o jedno miejsce bliżej początku.', {
+        action: { label: 'Cofnij', run: () => void change(() => db.restoreOrder(snapshot)) },
+      });
     });
 
   async function moveTo(ids: string[]): Promise<void> {
@@ -287,6 +295,22 @@ export function bookView(bookId: string, go: (hash: string, replace?: boolean) =
     const block = countPages(pages.filter((p) => moving.has(p.id)));
     const slots = numberPages(rest);
     const last = slots.at(-1)!.to + 1;
+    let shift: 1 | -1 | null = null;
+    const only = ids.length === 1 ? pages.findIndex((p) => p.id === ids[0]) : -1;
+    const nudge = (by: 1 | -1, label: string): HTMLElement =>
+      h(
+        'button',
+        {
+          type: 'button',
+          class: 'button quiet',
+          disabled: !pages[only + by],
+          onclick: (event: Event) => {
+            shift = by;
+            (event.target as HTMLElement).closest('dialog')!.close();
+          },
+        },
+        label,
+      );
     const position = await askNumber({
       title: `Przenieś ${pagesText(block)}`,
       label: `${block === 1 ? 'Nowy numer strony' : 'Numer, od którego mają się zaczynać'} (1–${last})`,
@@ -294,7 +318,9 @@ export function bookView(bookId: string, go: (hash: string, replace?: boolean) =
       min: 1,
       max: last,
       value: Math.min(last, numberPages(pages)[pages.findIndex((p) => moving.has(p.id))]!.from),
+      ...(only >= 0 && { extra: h('div', { class: 'button-pair' }, nudge(-1, 'O jedno wcześniej'), nudge(1, 'O jedno dalej')) }),
     });
+    if (shift !== null) return shiftPage(ids[0]!, shift);
     if (position === null) return;
     // Rozkładówki nie da się rozdzielić, więc numer z jej środka oznacza miejsce tuż za nią.
     const at = slots.findIndex((slot) => slot.from >= position);
@@ -340,7 +366,8 @@ export function bookView(bookId: string, go: (hash: string, replace?: boolean) =
       if (openId && removed.has(openId)) {
         const next = pages.slice(index).find((p) => !removed.has(p.id)) ?? pages.slice(0, index).reverse().find((p) => !removed.has(p.id));
         openId = next?.id ?? null;
-        go(next ? `${base}/${next.id}` : base, true);
+        if (next) go(`${base}/${next.id}`, true);
+        else leave(base);
       }
       if (selecting) stopSelecting();
       toast(`${pagesText(count)} w koszu.`, {
@@ -373,7 +400,7 @@ export function bookView(bookId: string, go: (hash: string, replace?: boolean) =
     const fields = bookFields(book);
     let extra: (() => Promise<void>) | null = null;
     /** Zamyka okno i dopiero wtedy wykonuje działanie spoza formularza. */
-    const leave = (label: string, run: () => Promise<void>, cls = 'quiet'): HTMLElement =>
+    const closeAnd = (label: string, run: () => Promise<void>, cls = 'quiet'): HTMLElement =>
       h(
         'button',
         {
@@ -399,8 +426,8 @@ export function bookView(bookId: string, go: (hash: string, replace?: boolean) =
           h(
             'div',
             { class: 'button-row' },
-            leave('Przywróć wszystkie', () => change(() => db.restorePages(bookId))),
-            leave('Opróżnij kosz', async () => {
+            closeAnd('Przywróć wszystkie', () => change(() => db.restorePages(bookId))),
+            closeAnd('Opróżnij kosz', async () => {
               const sure = await confirmAction('Opróżnić kosz?', `Na zawsze: ${pagesText(trashCount)}, ${formatBytes(trashBytes)}.`, 'Opróżnij kosz');
               if (sure) await change(() => db.emptyTrash(bookId));
             }),
@@ -411,21 +438,22 @@ export function bookView(bookId: string, go: (hash: string, replace?: boolean) =
     body.push(
       h(
         'section',
-        { class: 'panel' },
-        h('h3', {}, 'Test dużej książki'),
+        {},
+        fold('Test dużej książki', '',
         h('p', {}, 'Dodaje sztuczne strony z polskim tekstem, żeby sprawdzić szybkość i zużycie miejsca na tym urządzeniu.'),
         h(
           'div',
           { class: 'button-row' },
           ...[20, 600].map((n) =>
-            leave(`Dodaj ${pagesText(n)}`, () => add((b, progress, signal) => addTestPages(b, n, progress, signal))),
+            closeAnd(`Dodaj ${pagesText(n)}`, () => add((b, progress, signal) => addTestPages(b, n, progress, signal))),
           ),
+        ),
         ),
       ),
       h(
         'section',
         { class: 'panel' },
-        leave(
+        closeAnd(
           'Usuń książkę',
           async () => {
             const sure = await confirmAction(
@@ -435,8 +463,8 @@ export function bookView(bookId: string, go: (hash: string, replace?: boolean) =
             );
             if (!sure) return;
             await db.deleteBook(bookId);
-            go('#/', true);
-            toast('Książka usunięta.');
+            leave('#/');
+            toast('Książka usunięta.', { travels: true });
           },
           'danger-text',
         ),
@@ -455,7 +483,7 @@ export function bookView(bookId: string, go: (hash: string, replace?: boolean) =
   const onKey = (event: KeyboardEvent): void => {
     if (document.querySelector('dialog[open]') || (event.target as HTMLElement).closest('[role=slider]')) return;
     if (event.key === 'Escape') {
-      if (openId) go(base, true);
+      if (openId) leave(base);
       else if (selecting) stopSelecting();
     } else if (event.key === 'ArrowLeft') step(-1);
     else if (event.key === 'ArrowRight') step(1);

@@ -16,12 +16,14 @@ import type { Book, PageMeta, RenderInfo, TextRecord } from '../types';
 import { errorText, formatBytes, pagesText, photosText, plural } from '../util';
 import { segments } from './controls';
 import { numberInput } from './dialogs';
-import { h, iconButton } from './dom';
-import { namingControls, partList, splitControls, type PartView } from './split-controls';
-import { toast } from './toast';
+import { fold, h, iconButton } from './dom';
+import { deliveryButtons, namingControls, partList, splitControls, splitText, type PartView } from './split-controls';
+import { noticeSlot, toast } from './toast';
 import type { View } from './view';
 
 const HEAVY_BYTES = 150e6;
+/** Miejsce przewinięcia: po obejrzeniu słabej strony wraca się do tego samego fragmentu ekranu. */
+const scrolled = new Map<string, number>();
 
 const FIGURE_MODES: Array<{ id: FigureMode; label: string; hint: string }> = [
   { id: 'image', label: 'Wstaw jako obrazy', hint: 'Rycina, zdjęcie lub tabela trafia w swoje miejsce między akapitami.' },
@@ -38,7 +40,7 @@ export function cutStarts(pages: PageMeta[]): number[] {
   });
 }
 
-export function exportView(bookId: string, go: (hash: string, replace?: boolean) => void): View {
+export function exportView(bookId: string, go: (hash: string, replace?: boolean) => void, leave: (parent: string) => void): View {
   let book: Book | null = null;
   let pages: PageMeta[] = [];
   /** Ponowne zdjęcia czekające na dopasowanie do stron. */
@@ -50,6 +52,7 @@ export function exportView(bookId: string, go: (hash: string, replace?: boolean)
   let recognized: Array<TextRecord[] | null> = [];
   let average: number | null = null;
   let running: AbortController | null = null;
+  let fitting = false;
   let alive = true;
   const base = `#/ksiazka/${bookId}`;
   const estimating = new AbortController();
@@ -57,6 +60,12 @@ export function exportView(bookId: string, go: (hash: string, replace?: boolean)
   /* ---------- Elementy ---------- */
 
   const summary = h('p', {});
+  /** Stały pasek na dole: główne działanie jest zawsze pod kciukiem, bez przewijania. */
+  const dockText = h('p', {});
+  const dockButtons = h('div', { class: 'button-row' });
+  let views: PartView[] = [];
+  const splitValue = h('span', { class: 'fold-value' });
+  const namingValue = h('span', { class: 'fold-value' });
   const status = h('p', { class: 'prepare-status', role: 'status' });
   const doubts = h('div', { class: 'doubts' });
   const retakeBox = h('div', { class: 'retakes' });
@@ -102,8 +111,8 @@ export function exportView(bookId: string, go: (hash: string, replace?: boolean)
     'section',
     { class: 'export-section' },
     h('h2', {}, 'Ryciny, zdjęcia i tabele'),
-    h('p', {}, 'Są wykrywane zawsze, żeby napisy z rysunków nie mieszały się z tekstem. Wybór możesz zmienić także po rozpoznaniu, bez czytania od nowa.'),
     h('div', { class: 'figure-modes', role: 'radiogroup', 'aria-label': 'Co zrobić z rycinami' }, ...figureChoices.map((c) => c.element)),
+    h('p', {}, 'Wybór możesz zmienić także później, bez czytania od nowa.'),
     h('h2', {}, 'Język książki'),
     languageButtons.element,
   );
@@ -145,29 +154,38 @@ export function exportView(bookId: string, go: (hash: string, replace?: boolean)
   const partsTitle = h('h2', {}, 'Pliki');
   const parts = h('div', {});
 
-  const element = h(
+  const settings = h(
+    'div',
+    { class: 'export-settings' },
+    h('section', { class: 'export-section' }, h('h2', {}, 'Co ma być w pliku'), contentButtons.element, contentHint),
+    textSection,
+    h('section', { class: 'export-section' }, status, retakeBox, doubts, picker),
+    h(
+      'section',
+      { class: 'export-section folds' },
+      fold('Podział na pliki', splitValue, splitting.element),
+      fold('Nazwy plików', namingValue, naming.element),
+    ),
+  );
+  const partsSection = h('section', { class: 'export-section export-parts' }, partsTitle, warning, parts, clearButton);
+  const body = h(
+    'div',
+    { class: 'export-body', onscroll: () => scrolled.set(bookId, body.scrollTop) },
+    settings,
+    partsSection,
+  );
+  const element: HTMLElement = h(
     'main',
     { class: 'export' },
     h(
       'header',
       { class: 'bar' },
-      iconButton('back', 'Wróć do książki', () => go(base)),
-      h('div', { class: 'bar-title' }, h('h1', {}, 'Eksport do PDF'), summary),
+      iconButton('back', 'Wróć do książki', () => leave(base)),
+      h('div', { class: 'bar-title' }, h('h1', {}, 'PDF'), summary),
     ),
-    h(
-      'div',
-      { class: 'export-body' },
-      h(
-        'div',
-        { class: 'export-settings' },
-        h('section', { class: 'export-section' }, h('h2', {}, 'Co ma być w pliku'), contentButtons.element, contentHint),
-        textSection,
-        h('section', { class: 'export-section' }, h('h2', {}, 'Strony'), status, retakeBox, doubts, picker, progress, prepareButton, clearButton),
-        h('section', { class: 'export-section' }, h('h2', {}, 'Podział'), splitting.element),
-        h('section', { class: 'export-section' }, h('h2', {}, 'Nazwy plików'), naming.element),
-      ),
-      h('section', { class: 'export-section export-parts' }, partsTitle, warning, parts),
-    ),
+    noticeSlot(),
+    body,
+    h('div', { class: 'export-dock', 'data-dock': '' }, dockText, progress, prepareButton, dockButtons),
   );
 
   /* ---------- Rysowanie ---------- */
@@ -189,6 +207,28 @@ export function exportView(bookId: string, go: (hash: string, replace?: boolean)
     figureChoices.forEach(({ id, input }) => (input.checked = id === book!.text.figures));
     renderStatus();
     renderParts();
+  }
+
+  /** Jeden główny przycisk: zrób PDF, przerwij, a na końcu udostępnij gotowy plik. */
+  function renderDock(done: number, left = ''): void {
+    const ready = pages.length > 0 && done === pages.length;
+    // W trakcie pracy zmiana ustawień nie działa, więc niech to będzie widać.
+    settings.querySelectorAll<HTMLButtonElement | HTMLInputElement>('.segments button, .figure-modes input').forEach((el) => (el.disabled = running !== null));
+    prepareButton.hidden = ready && !running;
+    prepareButton.className = `button large ${running ? 'quiet' : 'primary'}`;
+    prepareButton.disabled = fitting;
+    progress.hidden = !running || fitting;
+    dockButtons.hidden = !ready || running !== null;
+    dockText.hidden = !running && !ready;
+    if (running) dockText.textContent = fitting ? 'Dopasowuję nowe zdjęcia do stron' : `${done} z ${pages.length} zdjęć${left}`;
+    else if (ready) dockText.textContent = views.length === 1 ? `Gotowe: ${views[0]!.info.split(', ').at(-1)}` : `Gotowe pliki: ${views.length}`;
+    dockButtons.replaceChildren(
+      ...(!ready
+        ? []
+        : views.length === 1
+          ? deliveryButtons(views, ' PDF', true, true)
+          : [h('button', { type: 'button', class: 'button primary large', onclick: () => partsSection.scrollIntoView({ behavior: 'smooth' }) }, `Pokaż pliki (${views.length})`)]),
+    );
   }
 
   /** Strony, które warto obejrzeć i w razie potrzeby sfotografować jeszcze raz. */
@@ -218,11 +258,10 @@ export function exportView(bookId: string, go: (hash: string, replace?: boolean)
     summary.textContent = `${book!.title}, ${pagesText(countPages(pages))}`;
     progress.max = total;
     progress.value = done;
-    progress.hidden = ready || (done === 0 && !running);
     clearButton.hidden = done === 0 || running !== null;
     clearButton.textContent = 'Usuń rozpoznany tekst i zacznij od nowa';
-    prepareButton.hidden = ready;
-    prepareButton.textContent = running ? 'Przerwij' : done > 0 ? 'Rozpoznaj pozostałe strony' : 'Rozpoznaj tekst';
+    prepareButton.textContent = running ? 'Przerwij' : done > 0 ? 'Dokończ czytanie' : 'Zrób PDF z tekstem';
+    let short = '';
     if (ready) {
       const items = recognized.flatMap((records) => records ?? []).flatMap((record) => record.items);
       const figures = items.filter((item) => item.kind === 'figure').length;
@@ -237,9 +276,11 @@ export function exportView(bookId: string, go: (hash: string, replace?: boolean)
       const read = done - startedWith;
       const left = read > 1 ? (((Date.now() - startedAt) / read) * (total - done)) / 60_000 : null;
       const time = left === null ? '' : left < 1 ? ' Została mniej niż minuta.' : ` Zostało około ${Math.ceil(left)} min.`;
+      short = left === null ? '' : left < 1 ? ', mniej niż minuta' : `, około ${Math.ceil(left)} min`;
       status.textContent = `Czytam: ${done} z ${total} zdjęć.${time} Zostań na tym ekranie. Możesz przerwać, a odczytane strony zostaną.`;
     } else if (done > 0) status.textContent = `Odczytane ${done} z ${total} zdjęć.`;
     else status.textContent = 'Czytanie odbywa się na tym urządzeniu, zdjęcia nigdzie nie są wysyłane. Za pierwszym razem pobiera się silnik (ok. 7 MB), potem działa bez internetu.';
+    renderDock(done, short);
   }
 
   function renderStatus(done?: number): void {
@@ -255,17 +296,16 @@ export function exportView(bookId: string, go: (hash: string, replace?: boolean)
     summary.textContent = `${book.title}, ${count}`;
     progress.max = total;
     progress.value = done;
-    progress.hidden = ready || (done === 0 && !running);
     clearButton.hidden = done === 0 || running !== null;
-    prepareButton.hidden = ready;
-    prepareButton.textContent = running ? 'Przerwij' : done > 0 ? 'Przygotuj pozostałe strony' : 'Przygotuj strony';
+    prepareButton.textContent = running ? 'Przerwij' : done > 0 ? 'Dokończ PDF' : 'Zrób PDF';
     const bytes = prepared.reduce((sum, infos) => sum + (infos?.reduce((s, info) => s + info.bytes, 0) ?? 0), 0);
     if (ready) status.textContent = `Wszystkie strony są gotowe (${formatBytes(bytes)}). Podział możesz teraz zmieniać dowolnie, bez czekania.`;
     else if (running) status.textContent = `Prostuję i filtruję: ${done} z ${total} zdjęć. Możesz przerwać i wrócić później.`;
     else {
       const guess = average === null ? '' : ` Cała książka zajmie około ${formatBytes(average * countPages(pages))}.`;
-      status.textContent = done > 0 ? `Gotowe ${done} z ${total} zdjęć.${guess}` : `Najpierw trzeba wyprostować i przefiltrować zdjęcia. Robi się to raz.${guess}`;
+      status.textContent = done > 0 ? `Gotowe ${done} z ${total} zdjęć.${guess}` : `Aplikacja wyprostuje i oczyści zdjęcia. Robi się to raz.${guess}`;
     }
+    renderDock(done);
   }
 
   function renderParts(): void {
@@ -287,6 +327,8 @@ export function exportView(bookId: string, go: (hash: string, replace?: boolean)
     const plan = planParts(sizes, split, starts, overhead);
     const sent = new Set(book.sent);
     partsTitle.textContent = plan.length === 1 ? 'Plik' : `Pliki: ${plan.length}`;
+    splitValue.textContent = `${splitText(split)}${split.mode === 'whole' ? '' : `, pliki: ${plan.length}`}`;
+    namingValue.textContent = names.ascii ? 'bez polskich znaków' : names.pageRange ? 'z zakresem stron' : 'według tytułu';
 
     const heaviest = Math.max(0, ...plan.map((range) => partBytes(sizes, range, overhead)));
     const tooBig = split.mode === 'size' && heaviest > split.megabytes * 1e6;
@@ -297,42 +339,42 @@ export function exportView(bookId: string, go: (hash: string, replace?: boolean)
         : 'Pojedyncza strona jest cięższa niż limit. Zwiększ limit albo zmniejsz jakość w filtrach.'
       : `Plik ma ponad ${formatBytes(HEAVY_BYTES)}. Udostępnianie takiego pliku zużywa dużo pamięci telefonu, bezpieczniej podzielić książkę na części.`;
 
-    parts.replaceChildren(
-      partList(
-        plan.map((range, i): PartView => {
-          const key = `${text ? 'tekst ' : ''}${range.from}-${range.to}`;
-          const about = ready && !text ? '' : 'około ';
-          return {
-            label: partLabel(title, i, plan.length),
-            fileName: partFileName(fileTitle, i, plan.length, range, all.length, names),
-            info: `${range.from === range.to ? `Strona ${range.from}` : `Strony ${range.from}–${range.to}`}, ${about}${formatBytes(partBytes(sizes, range, overhead))}`,
-            ready,
-            build: async () => {
-              if (text) {
-                const items = texts.slice(range.from - 1, range.to).map((record) => record!.items);
-                return buildTextPdf(partLabel(title, i, plan.length), range.from, mendBreaks(items, words()), figures);
-              }
-              const infos = all.slice(range.from - 1, range.to) as RenderInfo[];
-              const images = await getRenders(infos.map((info) => info.id));
-              return buildPdf(
-                partLabel(title, i, plan.length),
-                infos.map(({ width, height }, k) => ({ image: images[k]!, width, height })),
-                range.from,
-              );
-            },
-            sent: {
-              on: sent.has(key),
-              toggle: (on) => {
-                if (on) sent.add(key);
-                else sent.delete(key);
-                book!.sent = [...sent];
-                void updateBook(bookId, { sent: book!.sent }).catch((error) => toast(errorText(error)));
-              },
-            },
-          };
-        }),
-      ),
-    );
+    views = plan.map((range, i): PartView => {
+      const key = `${text ? 'tekst ' : ''}${range.from}-${range.to}`;
+      const about = ready && !text ? '' : 'około ';
+      return {
+        label: partLabel(title, i, plan.length),
+        fileName: partFileName(fileTitle, i, plan.length, range, all.length, names),
+        info: `${range.from === range.to ? `Strona ${range.from}` : `Strony ${range.from}–${range.to}`}, ${about}${formatBytes(partBytes(sizes, range, overhead))}`,
+        ready,
+        build: async () => {
+          if (text) {
+            const items = texts.slice(range.from - 1, range.to).map((record) => record!.items);
+            return buildTextPdf(partLabel(title, i, plan.length), range.from, mendBreaks(items, words()), figures);
+          }
+          const infos = all.slice(range.from - 1, range.to) as RenderInfo[];
+          const images = await getRenders(infos.map((info) => info.id));
+          return buildPdf(
+            partLabel(title, i, plan.length),
+            infos.map(({ width, height }, k) => ({ image: images[k]!, width, height })),
+            range.from,
+          );
+        },
+        sent: {
+          on: sent.has(key),
+          toggle: (on) => {
+            if (on) sent.add(key);
+            else sent.delete(key);
+            book!.sent = [...sent];
+            void updateBook(bookId, { sent: book!.sent }).catch((error) => toast(errorText(error)));
+          },
+        },
+      };
+    });
+    // Lista pojawia się z gotowymi plikami; wcześniej same nieczynne przyciski byłyby tylko do przewijania.
+    const total = sizes.reduce((sum, bytes) => sum + bytes, 0);
+    parts.replaceChildren(ready ? partList(views, views.length === 1) : h('p', {}, `Tu pojawi się gotowy PDF${plan.length === 1 ? '' : ` w ${plan.length} plikach`}, razem około ${formatBytes(total)}.`));
+    renderDock((text ? recognized : prepared).filter(Boolean).length);
   }
 
   function renderCuts(starts: number[], total: number): void {
@@ -486,7 +528,6 @@ export function exportView(bookId: string, go: (hash: string, replace?: boolean)
     await fitRetakes();
   }
 
-  let fitting = false;
   /** Czyta nowe zdjęcia i każde wstawia na miejsce strony, którą pokazuje. */
   async function fitRetakes(): Promise<void> {
     const waiting = retakes.filter(({ id }) => !unplaced.has(id));
@@ -571,7 +612,7 @@ export function exportView(bookId: string, go: (hash: string, replace?: boolean)
       if (book) return;
       const [nextBook, nextPages] = await Promise.all([getBook(bookId), listPages(bookId)]);
       if (!alive) return;
-      if (!nextBook || nextPages.length === 0) return go(nextBook ? base : '#/', true);
+      if (!nextBook || nextPages.length === 0) return leave(nextBook ? base : '#/');
       book = nextBook;
       pages = nextPages.filter((page) => !page.retake);
       retakes = nextPages.filter((page) => page.retake);
@@ -579,7 +620,9 @@ export function exportView(bookId: string, go: (hash: string, replace?: boolean)
       [prepared, recognized] = await Promise.all([readPrepared(book, pages), readRecognized(book, pages)]);
       splitting.set(book.split);
       naming.set(book.naming, book.title);
+      const top = scrolled.get(bookId) ?? 0;
       renderAll();
+      body.scrollTop = top;
       void fitRetakes();
       if (prepared.some((p) => p === null)) {
         average = await averagePageBytes(book, pages, estimating.signal).catch(() => null);

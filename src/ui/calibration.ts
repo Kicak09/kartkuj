@@ -1,6 +1,6 @@
 import type { Calibration } from '../vision/autocapture';
 import type { Metrics } from '../vision/frame';
-import { h, iconButton } from './dom';
+import { fold, h, iconButton } from './dom';
 
 type NumberKey = { [K in keyof Calibration]: Calibration[K] extends number ? K : never }[keyof Calibration];
 
@@ -84,11 +84,15 @@ export function calibrationPanel(
 
   const element = h(
     'section',
-    { class: 'calibration', 'aria-label': 'Kalibracja automatu' },
-    h('header', {}, h('h2', {}, 'Kalibracja automatu'), iconButton('close', 'Zamknij kalibrację', events.close)),
-    h('p', {}, 'Liczba po lewej to pomiar na żywo, po prawej próg. Czerwony pomiar blokuje zdjęcie.'),
+    { class: 'calibration', 'aria-label': 'Ustawienia aparatu' },
+    h('header', {}, h('h2', {}, 'Ustawienia aparatu'), iconButton('close', 'Zamknij ustawienia aparatu', events.close)),
     ...switches.map((s) => s.element),
-    ...rows.map((r) => r.element),
+    fold(
+      'Kiedy automat robi zdjęcie',
+      'zaawansowane',
+      h('p', {}, 'Liczba po lewej to pomiar na żywo, po prawej próg. Czerwony pomiar blokuje zdjęcie.'),
+      ...rows.map((r) => r.element),
+    ),
     h(
       'button',
       {
