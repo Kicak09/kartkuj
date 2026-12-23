@@ -20,7 +20,7 @@ export interface Metrics {
   sharpness: number;
   /** Różnica jasności papieru i druku, 0-255. */
   contrast: number;
-  /** Zmiana względem poprzedniej klatki, 0-100. */
+  /** Zmiana na samych stronach od poprzedniej klatki (dłoń, przewracana kartka), 0-100. Drżenie telefonu się nie liczy. */
   motion: number;
   /** Część strony zasłonięta dłonią wchodzącą od brzegu, %. */
   hand: number;
@@ -35,7 +35,7 @@ const PRINT_HEIGHT = 54;
 
 /** Pamięta poprzednią klatkę i odcisk ostatnio zapisanej strony. */
 export class FrameAnalyser {
-  private previous: Gray | null = null;
+  private previous: Gray[] | null = null;
   private latest: Float32Array | null = null;
   private saved: Float32Array | null = null;
   private curvature = 0;
@@ -60,7 +60,7 @@ export class FrameAnalyser {
       size += page.data.length;
     }
 
-    const motion = this.motion(luma);
+    const motion = this.motion(pages);
     // Pomiar zgięcia jest najdroższy, a w ruchu i tak nic nie znaczy.
     if (motion < 6) {
       this.curvature = 100 * Math.max(...pages.map((page, i) => bendOf(page, spread ? (i === 0 ? 'right' : 'left') : null)));
@@ -94,18 +94,46 @@ export class FrameAnalyser {
     this.saved = null;
   }
 
-  private motion(luma: Gray): number {
-    const now = shrink(luma, 80, 60);
+  /**
+   * Telefon w ręku zawsze trochę pływa, więc porównujemy strony wyprostowane do wykrytego obrysu, a nie całe kadry:
+   * przesunięcie, obrót i zbliżenie telefonu wtedy znikają, a dłoń i przewracana kartka zostają.
+   */
+  private motion(pages: Gray[]): number {
+    const now = pages.map((page) => shrink(page, MOTION_WIDTH, MOTION_HEIGHT));
     const before = this.previous;
     this.previous = now;
-    if (!before) return 100;
-    const mean = (g: Gray): number => g.data.reduce((a, b) => a + b, 0) / g.data.length;
-    // Automatyczna ekspozycja zmienia jasność całego kadru: to nie jest ruch.
-    const shift = mean(now) - mean(before);
-    let sum = 0;
-    for (let i = 0; i < now.data.length; i++) sum += Math.abs(now.data[i]! - before.data[i]! - shift);
-    return Math.min(100, sum / now.data.length);
+    if (before?.length !== now.length) return 100;
+    return Math.min(100, Math.max(...now.map((page, i) => difference(page, before[i]!))));
   }
+}
+
+const MOTION_WIDTH = 50;
+const MOTION_HEIGHT = 70;
+
+/** Średnia różnica przy najlepszym przesunięciu o najwyżej 2 pola, bo obrys bywa wykryty z małym błędem. */
+function difference(now: Gray, before: Gray): number {
+  const { width, height } = now;
+  let least = Infinity;
+  for (let dy = -2; dy <= 2; dy++) {
+    for (let dx = -2; dx <= 2; dx++) {
+      let shift = 0;
+      let sum = 0;
+      const count = (width - 4) * (height - 4);
+      for (const measure of [false, true]) {
+        for (let y = 2; y < height - 2; y++) {
+          for (let x = 2; x < width - 2; x++) {
+            const change = now.data[y * width + x]! - before.data[(y + dy) * width + x + dx]!;
+            if (measure) sum += Math.abs(change - shift);
+            else shift += change;
+          }
+        }
+        // Automatyczna ekspozycja zmienia jasność całej strony: to nie jest ruch.
+        if (!measure) shift /= count;
+      }
+      least = Math.min(least, sum / count);
+    }
+  }
+  return least;
 }
 
 function flatten(luma: Gray, quad: Quad): Gray {

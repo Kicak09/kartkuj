@@ -1,11 +1,12 @@
-// Test aparatu: Chrome dostaje film zamiast kamery (KAMERA=/plik.mjpeg, 5 rozkładówek w pętli).
+// Test aparatu: Chrome dostaje film zamiast kamery (KAMERA=/plik.mjpeg z tests/film.mjs, 5 rozkładówek w pętli).
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { chromium } from 'playwright-core';
 import { preview } from 'vite';
 
 const OUT = 'tests/out';
+const PORT = Number(process.env.PORT ?? 4198);
 mkdirSync(OUT, { recursive: true });
-const server = await preview({ preview: { port: 4198, strictPort: true } });
+const server = await preview({ preview: { port: PORT, strictPort: true } });
 const browser = await chromium.launch({
   executablePath: process.env.CHROME,
   channel: process.env.CHROME ? undefined : 'chrome',
@@ -22,7 +23,7 @@ for (const [label, size, removePhoto] of [['telefon poziomo', { width: 844, heig
   page.on('pageerror', (e) => check('brak błędów JS', false, e.message));
   page.on('console', (m) => ['error', 'warning'].includes(m.type()) && console.log('  konsola:', m.text()));
   if (removePhoto) await page.addInitScript(() => delete window.ImageCapture);
-  await page.goto('http://localhost:4198/');
+  await page.goto(`http://localhost:${PORT}/`);
   await page.getByRole('button', { name: 'Nowa książka' }).click();
   await page.getByLabel('Tytuł książki').fill('Z aparatu');
   await page.getByRole('button', { name: 'Utwórz książkę' }).click();

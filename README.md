@@ -25,6 +25,7 @@ ZDJECIA=/katalog node tests/eksport.mjs         # filtry, eksport i cięcie PDF
 node tests/ksiazka.mjs /katalog                 # sztuczna książka o znanej treści
 TRUDNE=1 KSIAZKA=/katalog2 node tests/tekst.mjs  # trudne strony i ponowne zdjęcia (ksiazka.mjs /katalog2 trudne)
 KSIAZKA=/katalog node tests/tekst.mjs           # automat filtrów i OCR, z pomiarem błędu odczytu
+node tests/film.mjs /katalog /film.mjpeg 1       # film z telefonu trzymanego w ręku (0 = statyw, 2 = niespokojna ręka)
 KAMERA=/film.mjpeg node tests/aparat.mjs        # aparat, z filmem zamiast kamery
 ```
 

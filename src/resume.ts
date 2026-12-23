@@ -32,7 +32,16 @@ export const writeCapture = (mode: CaptureMode): void => write('kartkuj.capture'
 export const readFlag = (name: string): boolean => read<boolean>(`kartkuj.${name}`) === true;
 export const writeFlag = (name: string): void => write(`kartkuj.${name}`, true);
 
-export const readCalibration = (): Partial<Calibration> => read<Partial<Calibration>>('kartkuj.calibration') ?? {};
-export const writeCalibration = (value: Calibration | null): void => write('kartkuj.calibration', value);
+/** Progi zapisane przed zmianą pomiaru ruchu nic już nie znaczą; zostają tylko przełączniki. */
+export function readCalibration(): Partial<Calibration> {
+  const saved = read<Partial<Calibration>>('kartkuj.calibration.2');
+  if (saved) return saved;
+  const { needCorners, sound, fullPhoto } = read<Partial<Calibration>>('kartkuj.calibration') ?? {};
+  return Object.fromEntries(Object.entries({ needCorners, sound, fullPhoto }).filter(([, value]) => value !== undefined));
+}
+export function writeCalibration(value: Calibration | null): void {
+  write('kartkuj.calibration', null);
+  write('kartkuj.calibration.2', value);
+}
 export const readTurn = (): Rotation => read<Rotation>('kartkuj.turn') ?? 0;
 export const writeTurn = (rotation: Rotation): void => write('kartkuj.turn', rotation);

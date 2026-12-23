@@ -11,6 +11,12 @@ type ImageCaptureConstructor = new (track: MediaStreamTrack) => ImageCaptureLike
 type Capabilities = MediaTrackCapabilities & { torch?: boolean; focusMode?: string[] };
 
 const PHOTO_TIMEOUT_MS = 5000;
+/** Z tylu kolejnych klatek podglądu wybieramy najostrzejszą: ręka drży, więc jedna bywa poruszona, a sąsiednia nie. */
+const BURST = 5;
+const BURST_GAP_MS = 40;
+const SAMPLE = 256;
+/** Większa zmiana wnętrza kadru w trakcie serii (0-255) to już przewracana kartka. */
+const SCENE_CHANGE = 5;
 
 export class Camera {
   readonly video: HTMLVideoElement;
@@ -122,7 +128,46 @@ export class Camera {
         this.photoSettings = {};
       }
     }
-    return this.grab();
+    return this.grabSharpest();
+  }
+
+  private async grabSharpest(): Promise<ImageBitmap> {
+    const canvas = document.createElement('canvas');
+    canvas.width = SAMPLE * 2;
+    canvas.height = SAMPLE;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true, alpha: false })!;
+    ctx.imageSmoothingQuality = 'medium';
+    let best: ImageBitmap | null = null;
+    let most = -1;
+    let first: Uint8ClampedArray | null = null;
+    try {
+      for (let i = 0; i < BURST; i++) {
+        if (i > 0) await new Promise((resolve) => setTimeout(resolve, BURST_GAP_MS));
+        // Najpierw zdjęcie, potem pomiar na nim samym: podgląd mógł w międzyczasie pójść dalej.
+        const image = await this.grab();
+        // Środek kadru w miniaturze: drżenie ręki prawie go nie zmienia, a ruszona kartka bardzo.
+        ctx.drawImage(image, image.width * 0.2, image.height * 0.2, image.width * 0.6, image.height * 0.6, 0, 0, 32, 24);
+        const scene = ctx.getImageData(0, 0, 32, 24).data;
+        first ??= scene;
+        if (scene.reduce((sum, value, k) => sum + Math.abs(value - first![k]!), 0) / (32 * 24 * 3) > SCENE_CHANGE) {
+          image.close();
+          break;
+        }
+        for (const [k, x] of [0.3, 0.7].entries()) {
+          ctx.drawImage(image, x * image.width - SAMPLE / 2, (image.height - SAMPLE) / 2, SAMPLE, SAMPLE, k * SAMPLE, 0, SAMPLE, SAMPLE);
+        }
+        const sharpness = edgeEnergy(ctx.getImageData(0, 0, canvas.width, canvas.height));
+        if (sharpness > most) {
+          best?.close();
+          best = image;
+          most = sharpness;
+        } else image.close();
+      }
+    } catch (error) {
+      if (!best) throw error;
+    }
+    canvas.width = canvas.height = 0;
+    return best!;
   }
 
   private async grab(): Promise<ImageBitmap> {
@@ -140,6 +185,18 @@ export class Camera {
       return bitmap;
     }
   }
+}
+
+/** Im ostrzejsze litery, tym większe skoki jasności między sąsiednimi pikselami. */
+function edgeEnergy({ data, width, height }: ImageData): number {
+  let sum = 0;
+  for (let y = 0; y < height - 1; y++) {
+    for (let x = 0; x < width - 1; x++) {
+      const p = (y * width + x) * 4 + 1;
+      sum += (data[p]! - data[p + 4]!) ** 2 + (data[p]! - data[p + width * 4]!) ** 2;
+    }
+  }
+  return sum;
 }
 
 function explain(error: unknown): string {

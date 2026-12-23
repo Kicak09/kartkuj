@@ -18,9 +18,9 @@ interface Gate {
 }
 
 const GATES: Gate[] = [
-  { key: 'stableMs', label: 'Czas bez ruchu przed zdjęciem', min: 200, max: 1200, step: 50, unit: ' ms' },
+  { key: 'stableMs', label: 'Czas spokoju przed zdjęciem', min: 100, max: 1200, step: 50, unit: ' ms' },
   { key: 'cooldownMs', label: 'Przerwa po przewróceniu kartki', min: 150, max: 1000, step: 50, unit: ' ms' },
-  { key: 'maxMotion', label: 'Dopuszczalny ruch', min: 0.5, max: 10, step: 0.5, value: (m) => m.motion, wants: 'less' },
+  { key: 'maxMotion', label: 'Dopuszczalny ruch kartki', min: 0.5, max: 10, step: 0.5, value: (m) => m.motion, wants: 'less' },
   { key: 'minSharpness', label: 'Wymagana ostrość', min: 0, max: 50, step: 1, value: (m) => m.sharpness, wants: 'more' },
   { key: 'minContrast', label: 'Kontrast, od którego strona ma tekst', min: 10, max: 120, step: 5, value: (m) => m.contrast, wants: 'more' },
   { key: 'minBrightness', label: 'Wymagana jasność papieru', min: 20, max: 200, step: 5, value: (m) => m.brightness, wants: 'more' },
