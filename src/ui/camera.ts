@@ -77,9 +77,9 @@ export function cameraView(bookId: string, exit: (parent: string) => void, retak
   const finder = h('div', { class: 'finder' }, camera.video, overlay, flash, hint, h('div', { class: 'finder-foot' }, noticeSlot(), wanted, manualHint, lowResolution));
   const count = h('span', {});
   const lastImage = h('img', { alt: 'Ostatnie zdjęcie' });
-  const last = h('button', { type: 'button', class: 'last-shot', onclick: () => void leave() }, lastImage, count);
+  const last = h('button', { type: 'button', class: 'last-shot', onclick: () => leave() }, lastImage, count);
   const shutter = h('button', { type: 'button', class: 'shutter', 'aria-label': 'Zrób zdjęcie', onclick: () => void shoot() });
-  const repeat = tool('trash', 'Usuń ostatnie', () => void repeatLast());
+  const repeat = tool('trash', 'Usuń ostatnie', () => repeatLast());
   const autoButton = h('button', { type: 'button', class: 'switch', onclick: () => setAutomatic(!automatic) });
   const spreadButton = h('button', { type: 'button', class: 'switch', onclick: () => void toggleSpread() });
   const turnButton = iconButton('rotate', 'Obróć zdjęcia o 90°', () => {
@@ -112,7 +112,7 @@ export function cameraView(bookId: string, exit: (parent: string) => void, retak
     h(
       'div',
       { class: 'camera-top' },
-      iconButton('close', 'Zakończ fotografowanie', () => void leave()),
+      iconButton('close', 'Zakończ fotografowanie', () => leave()),
       autoButton,
       spreadButton,
       turnButton,
@@ -146,11 +146,10 @@ export function cameraView(bookId: string, exit: (parent: string) => void, retak
     repeat.disabled = saved.length === 0 && backlog === 0;
   }
 
-  /** Ekran eksportu od razu dopasowuje ponowne zdjęcia, więc najpierw muszą się zapisać wszystkie. */
-  async function leave(): Promise<void> {
-    if (retake) await allSaved(bookId);
+  /** Zapis trwa dalej w tle: galeria i eksport same na niego czekają. */
+  function leave(): void {
     // Galeria otworzy się na nowych zdjęciach, a nie na początku książki.
-    else if (taken > 0) writePlace({ bookId, index: saved.length + backlog - 1 });
+    if (!retake && taken > 0) writePlace({ bookId, index: saved.length + backlog - 1 });
     if (alive) exit(base);
   }
 
@@ -160,6 +159,15 @@ export function cameraView(bookId: string, exit: (parent: string) => void, retak
     const numbers = numberPages(kept).flatMap(({ from, to }, i) => (from === to ? [0] : [0, 1]).filter((side) => weak.has(`${kept[i]!.id}:${side}`)).map((side) => from + side));
     const shown = numbers.slice(0, 12).join(', ') + (numbers.length > 12 ? ` i ${numbers.length - 12} innych` : '');
     wanted.textContent = `${numbers.length > 0 ? `Do powtórki: ${shown}. ` : ''}Kolejność dowolna, strony trafią na swoje miejsca same.`;
+  }
+
+  let reading = 0;
+  /** Lista zdjęć zawsze pochodzi z bazy; gdy odczyty się miną, liczy się najnowszy. */
+  async function readSaved(): Promise<PageMeta[]> {
+    const mine = ++reading;
+    const pages = await listPages(bookId);
+    if (mine === reading) saved = retake ? pages.filter((page) => page.retake) : pages;
+    return pages;
   }
 
   async function showLast(): Promise<void> {
@@ -189,7 +197,7 @@ export function cameraView(bookId: string, exit: (parent: string) => void, retak
       failure.replaceChildren(
         h('p', {}, errorText(error)),
         h('button', { type: 'button', class: 'button primary', onclick: () => void startCamera() }, 'Spróbuj ponownie'),
-        h('button', { type: 'button', class: 'button quiet', onclick: () => void leave() }, 'Wróć do książki'),
+        h('button', { type: 'button', class: 'button quiet', onclick: () => leave() }, 'Wróć do książki'),
       );
     }
   }
@@ -384,7 +392,8 @@ export function cameraView(bookId: string, exit: (parent: string) => void, retak
       // Zapis idzie w tle, podgląd i automat pracują dalej.
       enqueueSave(id, async () => {
         try {
-          saved.push(await addPage(id, await processImage(source, profile), name, null, { rotation, layout: capture }, retake));
+          await addPage(id, await processImage(source, profile), name, null, { rotation, layout: capture }, retake);
+          await readSaved();
         } catch (error) {
           signalFailed(calibration.sound);
           toast(`Zdjęcie nie zostało zapisane. ${errorText(error)}`, { sticky: true });
@@ -407,27 +416,37 @@ export function cameraView(bookId: string, exit: (parent: string) => void, retak
     }
   }
 
-  /** Jedno dotknięcie: ostatnie zdjęcie do kosza i ta sama strona jeszcze raz. */
-  async function repeatLast(): Promise<void> {
+  /**
+   * Jedno dotknięcie: ostatnie zdjęcie do kosza i ta sama strona jeszcze raz.
+   * Idzie tą samą kolejką co zapis, więc działa także po szybkim wyjściu z aparatu.
+   */
+  function repeatLast(): void {
     repeat.disabled = true;
-    await allSaved(bookId);
-    const page = saved.pop();
-    if (page) {
+    inQueue(async () => {
+      await readSaved();
+      const page = saved.at(-1);
+      if (!page) return;
       await trashPages(bookId, [page.id]);
-      restart();
-      toast(automatic ? 'Zdjęcie usunięte. Automat zrobi je jeszcze raz.' : 'Ostatnie zdjęcie usunięte.', {
-        action: {
-          label: 'Przywróć',
-          run: () =>
-            void (async () => {
-              await restorePages(bookId, [page.id]);
-              await refresh();
-            })(),
-        },
+      if (alive) restart();
+      toast(automatic && alive ? 'Zdjęcie usunięte. Automat zrobi je jeszcze raz.' : 'Ostatnie zdjęcie usunięte.', {
+        action: { label: 'Przywróć', run: () => inQueue(() => restorePages(bookId, [page.id])) },
       });
-    }
-    renderControls();
-    void showLast();
+    });
+  }
+
+  /** Zmiana w książce po wszystkich trwających zapisach, a potem świeży licznik i miniatura. */
+  function inQueue(change: () => Promise<void>): void {
+    enqueueSave(bookId, async () => {
+      try {
+        await change();
+        await readSaved();
+      } catch (error) {
+        toast(errorText(error));
+      }
+      if (!alive) return;
+      renderControls();
+      void showLast();
+    });
   }
 
   function setAutomatic(on: boolean): void {
@@ -453,12 +472,11 @@ export function cameraView(bookId: string, exit: (parent: string) => void, retak
   async function refresh(): Promise<void> {
     // Po szybkim powrocie do aparatu zapisują się jeszcze zdjęcia z poprzedniego razu.
     if (!book) await allSaved(bookId);
-    const [nextBook, pages] = await Promise.all([getBook(bookId), listPages(bookId)]);
+    const [nextBook, pages] = await Promise.all([getBook(bookId), readSaved()]);
     if (!alive) return;
     if (!nextBook) return exit('#/');
     const first = book === null;
     book = nextBook;
-    saved = retake ? pages.filter((page) => page.retake) : pages;
     if (first && retake) void showWanted(pages);
     document.title = `Aparat – ${book.title}`;
     renderControls();
@@ -474,7 +492,7 @@ export function cameraView(bookId: string, exit: (parent: string) => void, retak
     if (event.key === ' ' && !(event.target as HTMLElement).closest('button, input')) {
       event.preventDefault();
       void shoot();
-    } else if (event.key === 'Escape') void leave();
+    } else if (event.key === 'Escape') leave();
   };
   document.addEventListener('keydown', onKey);
 

@@ -10,7 +10,7 @@ import { LANGUAGES, stopEngine, type Language } from '../ocr/engine';
 import { averagePageBytes, prepare, readPrepared } from '../export/prepare';
 import { importFiles } from '../import';
 import { startJob } from '../job';
-import { allSaved, savesLeft } from '../saving';
+import { allSaved, onSaved, savesLeft } from '../saving';
 import { placeRetake } from '../retake';
 import { countPages, isSpread, numberPages, numbersText } from '../spread';
 import type { Book, PageMeta, RenderInfo, TextRecord } from '../types';
@@ -232,7 +232,7 @@ export function exportView(bookId: string, go: (hash: string, replace?: boolean)
     status.hidden = fitting;
     if (running?.signal.aborted) prepareButton.textContent = 'Przerywam…';
     dockSplit.hidden = ready || running !== null || views.length < 2;
-    dockSplit.textContent = `Powstanie ${plural(views.length, 'plik', 'pliki', 'plików')}. Zmień podział`;
+    dockSplit.textContent = `${plural(views.length, 'plik', 'pliki', 'plików')} zamiast jednego. Zmień podział`;
     progress.hidden = !running || fitting;
     dockButtons.hidden = !ready || running !== null;
     dockText.hidden = !running && !ready && unplaced.size === 0;
@@ -555,6 +555,20 @@ export function exportView(bookId: string, go: (hash: string, replace?: boolean)
     if (alive) renderAll();
   }
 
+  /** Zdjęcie doszło do książki przy otwartym ekranie, np. po „Przywróć”; w trakcie pracy czeka na jej koniec. */
+  let arrived = false;
+  async function takeArrived(): Promise<void> {
+    if (!arrived || !alive || !book || running) return;
+    arrived = false;
+    await reload();
+    await fitRetakes();
+  }
+  const stopSaving = onSaved(() => {
+    if (!book || savesLeft(bookId) > 0) return;
+    arrived = true;
+    void takeArrived().catch((error) => toast(errorText(error)));
+  });
+
   async function addRetakes(files: File[]): Promise<void> {
     if (!book || running) return;
     await startJob(book, (b, onProgress, signal) => importFiles(b, files, onProgress, signal, true));
@@ -597,6 +611,7 @@ export function exportView(bookId: string, go: (hash: string, replace?: boolean)
       fitting = false;
       void stopEngine();
       if (alive) await reload();
+      void takeArrived().catch((error) => toast(errorText(error)));
     }
   }
 
@@ -630,6 +645,7 @@ export function exportView(bookId: string, go: (hash: string, replace?: boolean)
         else prepared = await readPrepared(book, pages);
         renderStatus();
         renderParts();
+        void takeArrived().catch((error) => toast(errorText(error)));
       }
     }
   }
@@ -686,6 +702,7 @@ export function exportView(bookId: string, go: (hash: string, replace?: boolean)
     },
     destroy() {
       alive = false;
+      stopSaving();
       if (running && !fitting) toast(progress.value > 0 ? `Przerwano. Gotowe zdjęcia: ${progress.value} z ${progress.max}, resztę dokończysz w PDF.` : 'Przerwano robienie PDF.', { long: true });
       running?.abort();
       estimating.abort();

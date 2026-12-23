@@ -24,8 +24,17 @@ let returned: () => void = () => undefined;
 
 const entry = (): Entry => (history.state as Entry | null) ?? { prev: null, layers: 0 };
 
+/** Ekran nad spodem przeszedł do innej strony, więc powrót ma pokazać właśnie ją. */
+let moved: { from: string; to: string } | null = null;
+
+export function returnTo(from: string, to: string): void {
+  moved = { from, to };
+}
+
 function show(): void {
   if (shown === location.hash) return;
+  if (moved?.from === location.hash) history.replaceState(entry(), '', moved.to);
+  moved = null;
   shown = location.hash;
   render();
 }

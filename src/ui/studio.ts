@@ -10,7 +10,7 @@ import { stopEngine } from '../ocr/engine';
 import { errorText, formatBytes, plural } from '../util';
 import { Compare } from './compare';
 import { check, segments, slider } from './controls';
-import { previous as cameFrom, rename } from '../nav';
+import { previous as cameFrom, rename, returnTo } from '../nav';
 import { h, iconButton } from './dom';
 import { editOutline } from './outline-editor';
 import { clearNotes, noticeSlot, toast } from './toast';
@@ -24,7 +24,9 @@ export function studioView(bookId: string, startPage: string | null, exit: (pare
   let pages: PageMeta[] = [];
   let current = startPage;
   /** Z podglądu strony zmienia się tylko ta strona, z galerii cała książka. */
-  let scope: Scope = startPage && cameFrom() === `#/ksiazka/${bookId}/${startPage}` ? 'page' : 'book';
+  /** Podgląd, z którego otwarto filtry; null, gdy otwarto je z galerii. */
+  const origin = startPage && cameFrom() === `#/ksiazka/${bookId}/${startPage}` ? cameFrom() : null;
+  let scope: Scope = origin ? 'page' : 'book';
   let side = 0;
   let images: PageImage[] = [];
   let alive = true;
@@ -307,12 +309,14 @@ export function studioView(bookId: string, startPage: string | null, exit: (pare
   /** Zapamiętuje filtry książki i podanych zdjęć; zwrócona funkcja przywraca je po „Cofnij”. */
   function remember(changed: PageMeta[]): () => void {
     const whole = book!.filters;
+    const range = scope;
     const own = changed.map((p) => p.filters);
     return () =>
       void (async () => {
         if (!alive || !book) return;
         flush();
         book.filters = whole;
+        scope = range;
         await updateBook(bookId, { filters: whole });
         for (const [i, p] of changed.entries()) {
           p.filters = own[i]!;
@@ -346,7 +350,6 @@ export function studioView(bookId: string, startPage: string | null, exit: (pare
     const undo = remember(targets);
     targets.forEach((p) => (p.filters = null));
     await setFilters(bookId, targets.map((p) => p.id), null);
-    scope = 'book';
     renderControls();
     schedule();
     toast(targets.length === 1 ? 'To zdjęcie ma znów ustawienia całej książki.' : 'Wszystkie zdjęcia mają ustawienia całej książki.', { action: { label: 'Cofnij', run: undo } });
@@ -494,8 +497,10 @@ export function studioView(bookId: string, startPage: string | null, exit: (pare
     if (!other) return;
     flush();
     current = other.id;
-    clearNotes();
+    // „Cofnij” dla całej książki zostaje, bo efekt sprawdza się właśnie na innych stronach.
+    if (scope === 'page') clearNotes(true);
     rename(`${base}/filtry/${other.id}`);
+    if (origin) returnTo(origin, `${base}/${other.id}`);
     renderControls();
     schedule();
   }

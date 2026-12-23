@@ -84,8 +84,13 @@ await tap('Następna strona');
 await tap('Filtry');
 await at('filtry z podglądu', 'studio');
 check('z podglądu zmienia się tylko ta strona', (await page.getByRole('button', { name: 'To zdjęcie' }).getAttribute('aria-pressed')) === 'true');
-await tap('Wróć do książki');
+await tap('Następne zdjęcie');
+await page.waitForTimeout(200);
+await back();
 await at('filtry wracają do podglądu', 'book podgląd');
+check('i to tej strony, na której skończono', (await page.locator('.viewer h2').innerText()).startsWith('Strony 7–8'), await page.locator('.viewer h2').innerText());
+await tap('Poprzednia strona');
+await page.waitForTimeout(300);
 await tap('Usuń');
 await tap('Cofnij');
 await page.waitForTimeout(400);
@@ -95,6 +100,11 @@ await at('wstecz z podglądu', 'book');
 await tap('Filtry');
 await at('filtry z galerii', 'studio');
 check('z galerii zmienia się cała książka', (await page.getByRole('button', { name: 'Cała książka' }).getAttribute('aria-pressed')) === 'true');
+const preset = (name) => page.locator('.preset').filter({ hasText: name });
+await preset('Cienki papier').click();
+await tap('Następne zdjęcie');
+await tap('Cofnij');
+check('„Cofnij” dla książki działa też na następnym zdjęciu', (await preset('OCR Standard').getAttribute('aria-pressed')) === 'true');
 await back();
 await at('wstecz z filtrów', 'book');
 await back();
@@ -160,10 +170,31 @@ for (let i = 0; i < 2; i++) {
   await page.waitForTimeout(300);
 }
 const counter = await page.locator('.last-shot span').innerText();
+// Powrót z tła w trakcie zapisu, a potem „Usuń ostatnie” i od razu wyjście
+await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+await tap('Usuń ostatnie');
+await tap('Zakończ fotografowanie');
+await page.waitForSelector('.book.busy');
+await page.waitForSelector('.book:not(.busy)');
+await page.waitForTimeout(400);
+const left = () => page.locator('.book-bar p').innerText();
+check('„Usuń ostatnie” przed wyjściem usuwa jedno zdjęcie', parseInt(await left()) === parseInt(counter) - 2, `${counter} / ${await left()}`);
+await tap('Przywróć');
+await page.waitForTimeout(500);
+check('„Przywróć” w galerii oddaje zdjęcie', (await left()).startsWith(counter), await left());
+
+await tap('Aparat');
+await page.getByRole('button', { name: 'Automat', exact: true }).click();
+await page.waitForTimeout(1200);
+for (let i = 0; i < 2; i++) {
+  await tap('Zrób zdjęcie');
+  await page.waitForTimeout(300);
+}
+const full = await page.locator('.last-shot span').innerText();
 await page.evaluate(() => (location.hash = location.hash.replace('aparat', 'pdf')));
 await page.getByRole('button', { name: /^(Zrób|Dokończ) PDF$/ }).waitFor();
 const inPdf = await page.locator('.export .bar-title p').innerText();
-check('PDF czeka na zapis ostatnich zdjęć', inPdf.endsWith(counter), `${counter} / ${inPdf}`);
+check('PDF czeka na zapis ostatnich zdjęć', inPdf.endsWith(full), `${full} / ${inPdf}`);
 
 await browser.close();
 console.log(failures === 0 ? '\nWszystko działa.' : `\nBłędy: ${failures}`);

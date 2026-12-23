@@ -2,6 +2,7 @@ import { createBook, listBooks } from '../db';
 import { isAppleMobile, isInstalled, readStorage, requestPersistence } from '../device';
 import { currentJob, onJobChange } from '../job';
 import { canPromptInstall, onInstallChange, promptInstall } from '../pwa';
+import { onSaved } from '../saving';
 import { readCapture, readFlag, writeCapture, writeFlag } from '../resume';
 import type { Book } from '../types';
 import { formatBytes, formatWhen, pagesText } from '../util';
@@ -34,6 +35,7 @@ export function homeView(go: (hash: string) => void): View {
     renderHint(hint, books.length > 0);
   };
   const stopInstall = onInstallChange(() => void refresh());
+  const stopSaving = onSaved(() => void refresh().catch(() => undefined));
   let lastRefresh = 0;
   const stopJob = onJobChange((job) => {
     if (job && Date.now() - lastRefresh < 1000) return;
@@ -56,7 +58,7 @@ export function homeView(go: (hash: string) => void): View {
       h('button', { type: 'button', class: 'link', onclick: () => go('#/rozdziel') }, 'Rozdziel gotowy PDF'),
     ),
   );
-  return { element, refresh, destroy: () => (stopInstall(), stopJob()) };
+  return { element, refresh, destroy: () => (stopInstall(), stopJob(), stopSaving()) };
 }
 
 /** Książka leżąca na stosie: grubość bloku kartek odpowiada liczbie stron. */

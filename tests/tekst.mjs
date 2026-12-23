@@ -143,7 +143,7 @@ await shot('50-dobierz');
 let t = Date.now();
 await button('Dobierz automatycznie').click();
 await page.getByText('Porównuję ustawienia').waitFor({ timeout: 60_000 });
-await page.getByText(/Dobrane na podstawie|czytają się najlepiej/).waitFor({ timeout: 120_000 });
+await page.getByText(/Zmieniono całą książkę na podstawie|czytają się najlepiej/).waitFor({ timeout: 120_000 });
 const result = await page.locator('.toast p').last().innerText();
 await idle();
 await shot('51-dobrane');
