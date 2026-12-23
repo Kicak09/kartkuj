@@ -326,7 +326,7 @@ export const rotatePages = (bookId: string, pageIds: string[], by: 90 | 180 | 27
   // Rogi są zapisane względem obróconego zdjęcia, więc po obrocie wykrywamy je od nowa.
   editPages(bookId, pageIds, (page) => ({ ...page, rotation: ((page.rotation + by) % 360) as Rotation, outline: null }));
 
-export const setLayout = (bookId: string, pageIds: string[], layout: CaptureMode): Promise<void> =>
+export const setLayout = (bookId: string, pageIds: string[], layout: PageMeta['layout']): Promise<void> =>
   editPages(bookId, pageIds, (page) => ({ ...page, layout, outline: null }));
 
 export const setOutline = (bookId: string, pageId: string, outline: Outline | null): Promise<void> =>

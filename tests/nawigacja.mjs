@@ -84,6 +84,7 @@ check('cofnięcie pokazuje przywróconą stronę', (await page.locator('.viewer 
 await back();
 await at('wstecz z podglądu', 'book');
 await tap('Filtry');
+await at('filtry z galerii', 'studio');
 check('z galerii zmienia się cała książka', (await page.getByRole('button', { name: 'Cała książka' }).getAttribute('aria-pressed')) === 'true');
 await back();
 await at('wstecz z filtrów', 'book');
@@ -104,6 +105,21 @@ await page.goto('http://localhost:4194/');
 await page.waitForSelector('.cell');
 await back();
 await at('zimny start w książce, wstecz na półkę', 'home');
+
+// Powiększenie nie może rozepchnąć ekranu: duży telefon poziomo i iPad poziomo
+for (const [width, height] of [[932, 430], [1180, 820], [390, 844]]) {
+  await page.setViewportSize({ width, height });
+  await page.locator('.slab').click();
+  await page.locator('[data-index="1"]').click();
+  await page.waitForSelector('.viewer img[src]');
+  await tap('Powiększ do 100%');
+  await page.waitForTimeout(200);
+  const wide = await page.evaluate(() => Math.max(document.documentElement.scrollWidth, document.querySelector('.viewer .bar').getBoundingClientRect().right));
+  check(`${width}×${height}: powiększenie mieści się w ekranie`, wide <= width, `${wide}`);
+  await tap('Zamknij podgląd');
+  await page.waitForTimeout(200);
+  await tap('Wszystkie książki');
+}
 
 await browser.close();
 console.log(failures === 0 ? '\nWszystko działa.' : `\nBłędy: ${failures}`);

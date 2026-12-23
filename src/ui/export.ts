@@ -1,4 +1,4 @@
-import { clearRenders, clearTexts, getBook, getRenders, getThumbs, keepRetake, listPages, replacePage, setCuts, trashPages, updateBook } from '../db';
+import { clearRenders, clearTexts, getBook, getRenders, getThumbs, keepRetake, listPages, listRenders, replacePage, setCuts, trashPages, updateBook } from '../db';
 import { keepAwake } from '../device';
 import { partFileName, partLabel } from '../export/names';
 import { buildPdf } from '../export/pdf';
@@ -51,6 +51,8 @@ export function exportView(bookId: string, go: (hash: string, replace?: boolean)
   let prepared: Array<RenderInfo[] | null> = [];
   let recognized: Array<TextRecord[] | null> = [];
   let average: number | null = null;
+  /** Strony były już przygotowane, ale z innymi filtrami. */
+  let outdated = false;
   let running: AbortController | null = null;
   let fitting = false;
   let alive = true;
@@ -62,6 +64,8 @@ export function exportView(bookId: string, go: (hash: string, replace?: boolean)
   const summary = h('p', {});
   /** Stały pasek na dole: główne działanie jest zawsze pod kciukiem, bez przewijania. */
   const dockText = h('p', {});
+  /** Zapowiedź podziału, zanim ktoś zrobi kilkanaście plików zamiast jednego. */
+  const dockSplit = h('button', { type: 'button', class: 'link', onclick: () => openSplit() });
   const dockButtons = h('div', { class: 'button-row' });
   let views: PartView[] = [];
   const splitValue = h('span', { class: 'fold-value' });
@@ -154,6 +158,11 @@ export function exportView(bookId: string, go: (hash: string, replace?: boolean)
   const partsTitle = h('h2', {}, 'Pliki');
   const parts = h('div', {});
 
+  const splitFold = fold('Podział na pliki', splitValue, splitting.element);
+  function openSplit(): void {
+    splitFold.open = true;
+    splitFold.scrollIntoView({ behavior: 'smooth' });
+  }
   const resultSection = h('section', { class: 'export-section' }, status, retakeBox, doubts, picker);
   const settings = h(
     'div',
@@ -164,7 +173,7 @@ export function exportView(bookId: string, go: (hash: string, replace?: boolean)
     h(
       'section',
       { class: 'export-section folds' },
-      fold('Podział na pliki', splitValue, splitting.element),
+      splitFold,
       fold('Nazwy plików', namingValue, naming.element),
     ),
   );
@@ -186,7 +195,7 @@ export function exportView(bookId: string, go: (hash: string, replace?: boolean)
     ),
     noticeSlot(),
     body,
-    h('div', { class: 'export-dock', 'data-dock': '' }, dockText, progress, prepareButton, dockButtons),
+    h('div', { class: 'export-dock', 'data-dock': '' }, dockText, dockSplit, progress, prepareButton, dockButtons),
   );
 
   /* ---------- Rysowanie ---------- */
@@ -217,7 +226,10 @@ export function exportView(bookId: string, go: (hash: string, replace?: boolean)
     settings.querySelectorAll<HTMLButtonElement | HTMLInputElement>('.segments button, .figure-modes input').forEach((el) => (el.disabled = running !== null));
     prepareButton.hidden = ready && !running;
     prepareButton.className = `button large ${running ? 'quiet' : 'primary'}`;
-    prepareButton.disabled = fitting;
+    prepareButton.disabled = fitting || running?.signal.aborted === true;
+    if (running?.signal.aborted) prepareButton.textContent = 'Przerywam…';
+    dockSplit.hidden = ready || running !== null || views.length < 2;
+    dockSplit.textContent = `Powstanie ${plural(views.length, 'plik', 'pliki', 'plików')}. Zmień podział`;
     progress.hidden = !running || fitting;
     dockButtons.hidden = !ready || running !== null;
     dockText.hidden = !running && !ready;
@@ -309,10 +321,12 @@ export function exportView(bookId: string, go: (hash: string, replace?: boolean)
     prepareButton.textContent = running ? 'Przerwij' : done > 0 ? 'Dokończ PDF' : 'Zrób PDF';
     const bytes = prepared.reduce((sum, infos) => sum + (infos?.reduce((s, info) => s + info.bytes, 0) ?? 0), 0);
     if (ready) status.textContent = `Wszystkie strony są gotowe (${formatBytes(bytes)}). Podział możesz teraz zmieniać dowolnie, bez czekania.`;
-    else if (running) status.textContent = `Prostuję i filtruję: ${done} z ${total} zdjęć. Możesz przerwać i wrócić później.`;
+    else if (running) status.textContent = `Prostuję i filtruję: ${done} z ${total} zdjęć. Możesz przerwać, a gotowe zdjęcia zostaną.`;
     else {
       const guess = average === null ? '' : ` Cała książka zajmie około ${formatBytes(average * countPages(pages))}.`;
-      status.textContent = done > 0 ? `Gotowe ${done} z ${total} zdjęć.${guess}` : `Aplikacja wyprostuje i oczyści zdjęcia. Robi się to raz.${guess}`;
+      status.textContent = done > 0 ? `Gotowe ${done} z ${total} zdjęć.${guess}` : outdated
+              ? `Filtry albo zdjęcia zmieniły się od ostatniego PDF-a, więc trzeba go zrobić ponownie.${guess}`
+              : `Aplikacja wyprostuje i oczyści zdjęcia. Robi się to raz.${guess}`;
     }
     renderDock(done);
   }
@@ -341,12 +355,16 @@ export function exportView(bookId: string, go: (hash: string, replace?: boolean)
 
     const heaviest = Math.max(0, ...plan.map((range) => partBytes(sizes, range, overhead)));
     const tooBig = split.mode === 'size' && heaviest > split.megabytes * 1e6;
-    warning.hidden = heaviest < HEAVY_BYTES && !tooBig;
+    const together = plan.reduce((sum, range) => sum + partBytes(sizes, range, overhead), 0);
+    const heavyTogether = plan.length > 1 && heaviest < HEAVY_BYTES && together >= HEAVY_BYTES;
+    warning.hidden = heaviest < HEAVY_BYTES && !tooBig && !heavyTogether;
     warning.textContent = tooBig
       ? text
         ? 'Limit jest za mały: same czcionki w pliku zajmują około 0,4 MB. Zwiększ limit.'
         : 'Pojedyncza strona jest cięższa niż limit. Zwiększ limit albo zmniejsz jakość w filtrach.'
-      : `Plik ma ponad ${formatBytes(HEAVY_BYTES)}. Udostępnianie takiego pliku zużywa dużo pamięci telefonu, bezpieczniej podzielić książkę na części.`;
+      : heavyTogether
+        ? `Wszystkie pliki razem mają ${formatBytes(together)}. Bezpieczniej udostępniać je z listy, po jednym.`
+        : `Plik ma ponad ${formatBytes(HEAVY_BYTES)}. Udostępnianie takiego pliku zużywa dużo pamięci telefonu, bezpieczniej podzielić książkę na części.`;
 
     views = plan.map((range, i): PartView => {
       const key = `${text ? 'tekst ' : ''}${range.from}-${range.to}`;
@@ -579,6 +597,7 @@ export function exportView(bookId: string, go: (hash: string, replace?: boolean)
   async function toggle(): Promise<void> {
     if (running) {
       running.abort();
+      renderStatus(progress.value);
       return;
     }
     if (!book) return;
@@ -635,6 +654,7 @@ export function exportView(bookId: string, go: (hash: string, replace?: boolean)
       retakes = nextPages.filter((page) => page.retake);
       document.title = `PDF – ${book.title}`;
       [prepared, recognized] = await Promise.all([readPrepared(book, pages), readRecognized(book, pages)]);
+      outdated = prepared.every((infos) => infos === null) && (await listRenders(bookId)).length > 0;
       splitting.set(book.split);
       naming.set(book.naming, book.title);
       const top = scrolled.get(bookId) ?? 0;
@@ -651,7 +671,7 @@ export function exportView(bookId: string, go: (hash: string, replace?: boolean)
     },
     destroy() {
       alive = false;
-      if (running && !fitting) toast(`Przerwano. Gotowe są ${progress.value} z ${progress.max} zdjęć, resztę dokończysz w PDF.`, { long: true });
+      if (running && !fitting) toast(progress.value > 0 ? `Przerwano. Gotowe zdjęcia: ${progress.value} z ${progress.max}, resztę dokończysz w PDF.` : 'Przerwano robienie PDF.', { long: true });
       running?.abort();
       estimating.abort();
       for (const { thumb } of unplaced.values()) if (thumb) URL.revokeObjectURL(thumb);

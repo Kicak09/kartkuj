@@ -2,7 +2,7 @@ import * as db from '../db';
 import { requestPersistence } from '../device';
 import { addTestPages, importFiles } from '../import';
 import { currentJob, onJobChange, startJob, type Job, type Task } from '../job';
-import { readPlace, writeCapture, writePlace } from '../resume';
+import { readFlag, readPlace, writeCapture, writeFlag, writePlace } from '../resume';
 import { PRESETS } from '../imaging/filters';
 import { countPages, numberPages, numbersText } from '../spread';
 import type { Book, PageMeta } from '../types';
@@ -30,7 +30,7 @@ export function bookView(bookId: string, go: (hash: string, replace?: boolean) =
   let restored = false;
 
   const base = `#/ksiazka/${bookId}`;
-  const isWide = matchMedia('(min-width: 900px)');
+  const isWide = matchMedia('(min-width: 900px) and (min-height: 500px)');
 
   /* ---------- Elementy ---------- */
 
@@ -57,6 +57,8 @@ export function bookView(bookId: string, go: (hash: string, replace?: boolean) =
     hold: (page) => {
       navigator.vibrate?.(15);
       startSelecting([page.id]);
+      if (!readFlag('holdHint')) toast('Strona jest zaznaczona. „Przenieś” zmieni jej miejsce.', { long: true });
+      writeFlag('holdHint');
     },
     scrolled: (index) => writePlace({ bookId, index }),
   });
@@ -65,7 +67,7 @@ export function bookView(bookId: string, go: (hash: string, replace?: boolean) =
     close: () => leave(base),
     move: () => openId && void moveTo([openId]),
     rotate: () => openId && void rotate([openId]),
-    setSpread: (on) => openId && void change(() => db.setLayout(bookId, [openId!], on ? 'spread' : 'single')),
+    setSpread: (on) => openId && void setSpread(openId, on),
     trash: () => openId && void trash([openId]),
     filters: () => openId && go(`${base}/filtry/${openId}`),
   });
@@ -125,6 +127,8 @@ export function bookView(bookId: string, go: (hash: string, replace?: boolean) =
     h('button', { type: 'button', class: 'button quiet', onclick: () => currentJob()?.stop() }, 'Przerwij'),
   );
 
+  const trashButton = iconButton('trash', 'Kosz', () => void openTrash());
+
   const element = h(
     'main',
     { class: 'book' },
@@ -136,6 +140,7 @@ export function bookView(bookId: string, go: (hash: string, replace?: boolean) =
         { class: 'bar book-bar' },
         iconButton('back', 'Wszystkie książki', () => leave('#/')),
         h('div', { class: 'bar-title' }, title, summary),
+        trashButton,
         iconButton('settings', 'Ustawienia książki', () => void settings()),
       ),
       selectionBar,
@@ -175,6 +180,7 @@ export function bookView(bookId: string, go: (hash: string, replace?: boolean) =
           ]
             .filter(Boolean)
             .join(', ');
+    trashButton.hidden = book.trashCount === 0;
     element.classList.toggle('no-pages', pages.length === 0);
     normalTools.querySelectorAll<HTMLButtonElement>('.needs-pages').forEach((b) => (b.disabled = pages.length === 0));
     grid.setPages(pages);
@@ -273,6 +279,16 @@ export function bookView(bookId: string, go: (hash: string, replace?: boolean) =
     if (openId && next) go(`${base}/${next.id}`, true);
   }
 
+  /** Zmienia numery wszystkich dalszych stron, więc mówi o tym i daje się cofnąć. */
+  async function setSpread(id: string, on: boolean): Promise<void> {
+    const before = pages.find((p) => p.id === id)?.layout;
+    if (!before) return;
+    await change(() => db.setLayout(bookId, [id], on ? 'spread' : 'single'));
+    toast(on ? 'To zdjęcie liczy się teraz jako dwie strony.' : 'To zdjęcie liczy się teraz jako jedna strona.', {
+      action: { label: 'Cofnij', run: () => void change(() => db.setLayout(bookId, [id], before)) },
+    });
+  }
+
   /** Strona o jedno miejsce wcześniej lub później. */
   const shiftPage = (id: string, by: 1 | -1): Promise<void> =>
     change(async () => {
@@ -342,17 +358,35 @@ export function bookView(bookId: string, go: (hash: string, replace?: boolean) =
       const allColor = chosen.every((p) => (p.filters ?? book!.filters).mode === 'color');
       await db.setFilters(bookId, ids, allColor ? null : PRESETS.color.filters);
       stopSelecting();
-      toast(allColor ? 'Te strony mają znów ustawienia całej książki.' : 'Te strony zachowają kolor.');
+      toast(allColor ? 'Te strony mają znów ustawienia całej książki.' : 'Te strony zachowają kolor.', {
+        action: {
+          label: 'Cofnij',
+          run: () =>
+            void change(async () => {
+              for (const p of chosen) await db.setFilters(bookId, [p.id], p.filters);
+            }),
+        },
+      });
     });
 
   const toggleCut = (ids: string[]): Promise<void> =>
     change(async () => {
       const chosen = pages.filter((p) => ids.includes(p.id));
       const on = !chosen.every((p) => p.cuts & 1);
+      const split = book?.split;
       await db.setCuts(bookId, new Map(chosen.map((p) => [p.id, on ? p.cuts | 1 : p.cuts & ~1])));
       if (on && book) await db.updateBook(bookId, { split: { ...book.split, mode: 'manual' } });
       stopSelecting();
-      toast(on ? 'Od tych stron zaczną się nowe pliki PDF.' : 'Cięcia usunięte.');
+      toast(on ? 'Od tych stron zaczną się nowe pliki PDF.' : 'Cięcia usunięte.', {
+        action: {
+          label: 'Cofnij',
+          run: () =>
+            void change(async () => {
+              await db.setCuts(bookId, new Map(chosen.map((p) => [p.id, p.cuts])));
+              if (split) await db.updateBook(bookId, { split });
+            }),
+        },
+      });
     });
 
   const rotate = (ids: string[]): Promise<void> => change(() => db.rotatePages(bookId, ids, 90));
@@ -403,6 +437,38 @@ export function bookView(bookId: string, go: (hash: string, replace?: boolean) =
     renderSelection();
   }
 
+  /** Kosz ma własny przycisk w nagłówku, widoczny tylko wtedy, gdy coś w nim jest. */
+  async function openTrash(): Promise<void> {
+    if (!book) return;
+    const { trashCount, trashBytes } = book;
+    let erase = false;
+    const restore = await ask({
+      title: 'Kosz',
+      body: [
+        h('p', {}, `${pagesText(trashCount)}, ${formatBytes(trashBytes)}. Po przywróceniu strony wracają na swoje miejsca.`),
+        h(
+          'button',
+          {
+            type: 'button',
+            class: 'button danger-text',
+            style: 'justify-self:start',
+            onclick: (event: Event) => {
+              erase = true;
+              (event.target as HTMLElement).closest('dialog')!.close();
+            },
+          },
+          'Opróżnij kosz',
+        ),
+      ],
+      confirm: 'Przywróć wszystkie',
+      read: () => true,
+    });
+    if (restore) return change(() => db.restorePages(bookId));
+    if (!erase) return;
+    const sure = await confirmAction('Opróżnić kosz?', `Na zawsze: ${pagesText(trashCount)}, ${formatBytes(trashBytes)}.`, 'Opróżnij kosz');
+    if (sure) await change(() => db.emptyTrash(bookId));
+  }
+
   async function settings(): Promise<void> {
     if (!book) return;
     const fields = bookFields(book);
@@ -422,27 +488,7 @@ export function bookView(bookId: string, go: (hash: string, replace?: boolean) =
         },
         label,
       );
-    const { trashCount, trashBytes } = book;
     const body: Node[] = [...fields.nodes];
-    if (trashCount > 0) {
-      body.push(
-        h(
-          'section',
-          { class: 'panel' },
-          h('h3', {}, 'Kosz'),
-          h('p', {}, `${pagesText(trashCount)}, ${formatBytes(trashBytes)}. Po przywróceniu strony wracają na swoje miejsca.`),
-          h(
-            'div',
-            { class: 'button-row' },
-            closeAnd('Przywróć wszystkie', () => change(() => db.restorePages(bookId))),
-            closeAnd('Opróżnij kosz', async () => {
-              const sure = await confirmAction('Opróżnić kosz?', `Na zawsze: ${pagesText(trashCount)}, ${formatBytes(trashBytes)}.`, 'Opróżnij kosz');
-              if (sure) await change(() => db.emptyTrash(bookId));
-            }),
-          ),
-        ),
-      );
-    }
     body.push(
       h(
         'section',

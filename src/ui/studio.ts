@@ -13,7 +13,7 @@ import { check, segments, slider } from './controls';
 import { previous as cameFrom, rename } from '../nav';
 import { h, iconButton } from './dom';
 import { editOutline } from './outline-editor';
-import { noticeSlot, toast } from './toast';
+import { clearNotes, noticeSlot, toast } from './toast';
 import type { View } from './view';
 
 type Scope = 'book' | 'page';
@@ -280,6 +280,8 @@ export function studioView(bookId: string, startPage: string | null, exit: (pare
 
   function renderAuto(done: number, total: number): void {
     const running = searching !== null;
+    // Wynik nadpisze ustawienia, więc w trakcie szukania nie da się ich zmieniać ani zgubić postępu w innej zakładce.
+    panel?.querySelectorAll<HTMLButtonElement | HTMLInputElement>('button, input').forEach((el) => (el.disabled = running && el !== autoButton));
     autoButton.textContent = running ? 'Przerwij' : 'Dobierz automatycznie';
     autoProgress.hidden = !running;
     autoProgress.max = total || 1;
@@ -301,12 +303,31 @@ export function studioView(bookId: string, startPage: string | null, exit: (pare
     schedule();
   }
 
+  /** Zapamiętuje filtry książki i podanych zdjęć; zwrócona funkcja przywraca je po „Cofnij”. */
+  function remember(changed: PageMeta[]): () => void {
+    const whole = book!.filters;
+    const own = changed.map((p) => p.filters);
+    return () =>
+      void (async () => {
+        if (!alive || !book) return;
+        flush();
+        book.filters = whole;
+        await updateBook(bookId, { filters: whole });
+        for (const [i, p] of changed.entries()) {
+          p.filters = own[i]!;
+          await setFilters(bookId, [p.id], p.filters);
+        }
+        renderControls();
+        schedule();
+      })().catch((error) => toast(errorText(error)));
+  }
+
   async function useForWholeBook(): Promise<void> {
     const target = page();
     if (!book || !target?.filters) return;
     flush();
+    const undo = remember([target]);
     const filters = target.filters;
-    const others = pages.filter((p) => p.filters && p.id !== target.id);
     book.filters = filters;
     target.filters = null;
     scope = 'book';
@@ -314,29 +335,20 @@ export function studioView(bookId: string, startPage: string | null, exit: (pare
     await setFilters(bookId, [target.id], null);
     renderControls();
     schedule();
-    if (others.length === 0) return toast('Ustawienia działają teraz w całej książce.');
-    const own = plural(others.length, 'zdjęcie ma', 'zdjęcia mają', 'zdjęć ma');
-    toast(`Ustawienia działają w całej książce, ale ${own} nadal własne.`, {
-      action: {
-        label: 'Nadpisz też je',
-        run: () =>
-          void setFilters(bookId, others.map((p) => p.id), null).then(() => {
-            others.forEach((p) => (p.filters = null));
-            renderControls();
-          }),
-      },
-    });
+    toast('Ustawienia działają teraz w całej książce.', { action: { label: 'Cofnij', run: undo } });
   }
 
-  async function dropOwn(): Promise<void> {
-    const target = page();
-    if (!target) return;
+  /** Usuwa własne ustawienia zdjęć: odtąd obowiązują je filtry całej książki. */
+  async function dropOwn(targets: PageMeta[]): Promise<void> {
+    if (!book || targets.length === 0) return;
     flush();
-    target.filters = null;
-    await setFilters(bookId, [target.id], null);
+    const undo = remember(targets);
+    targets.forEach((p) => (p.filters = null));
+    await setFilters(bookId, targets.map((p) => p.id), null);
     scope = 'book';
     renderControls();
     schedule();
+    toast(targets.length === 1 ? 'To zdjęcie ma znów ustawienia całej książki.' : 'Wszystkie zdjęcia mają ustawienia całej książki.', { action: { label: 'Cofnij', run: undo } });
   }
 
   async function corners(): Promise<void> {
@@ -362,8 +374,16 @@ export function studioView(bookId: string, startPage: string | null, exit: (pare
       scopeNote.append(
         h('p', {}, scope === 'book' ? 'To zdjęcie ma własne ustawienia, więc zmiany książki go nie obejmują.' : 'To zdjęcie ma własne ustawienia.'),
         h('button', { type: 'button', class: 'link', onclick: () => void useForWholeBook() }, 'Zastosuj do całej książki'),
-        h('button', { type: 'button', class: 'link', onclick: () => void dropOwn() }, 'Usuń własne'),
+        h('button', { type: 'button', class: 'link', onclick: () => void dropOwn([target]) }, 'Usuń własne'),
       );
+    } else if (scope === 'book') {
+      const own = pages.filter((p) => p.filters);
+      if (own.length > 0) {
+        scopeNote.append(
+          h('p', {}, `Własne ustawienia ma ${plural(own.length, 'zdjęcie', 'zdjęcia', 'zdjęć')}.`),
+          h('button', { type: 'button', class: 'link', onclick: () => void dropOwn(own) }, 'Usuń własne'),
+        );
+      }
     }
     const preset = presetOf(filters);
     if (preset) basePreset = preset;
@@ -468,6 +488,7 @@ export function studioView(bookId: string, startPage: string | null, exit: (pare
     if (!other) return;
     flush();
     current = other.id;
+    clearNotes();
     rename(`${base}/filtry/${other.id}`);
     renderControls();
     schedule();

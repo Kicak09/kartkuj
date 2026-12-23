@@ -79,7 +79,7 @@ export function cameraView(bookId: string, exit: (parent: string) => void, retak
   const lastImage = h('img', { alt: 'Ostatnie zdjęcie' });
   const last = h('button', { type: 'button', class: 'last-shot', onclick: () => void leave() }, lastImage, count);
   const shutter = h('button', { type: 'button', class: 'shutter', 'aria-label': 'Zrób zdjęcie', onclick: () => void shoot() });
-  const repeat = tool('repeat', 'Usuń ostatnie', () => void repeatLast());
+  const repeat = tool('trash', 'Usuń ostatnie', () => void repeatLast());
   const autoButton = h('button', { type: 'button', class: 'switch', onclick: () => setAutomatic(!automatic) });
   const spreadButton = h('button', { type: 'button', class: 'switch', onclick: () => void toggleSpread() });
   const turnButton = iconButton('rotate', 'Obróć zdjęcia o 90°', () => {

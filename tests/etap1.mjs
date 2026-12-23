@@ -197,7 +197,7 @@ await button(page, 'Usuń').click();
 await page.waitForTimeout(300);
 s = await state(page);
 check('usunięcie 6 zaznaczonych', s.live.length === original.length - 6 && s.books[0].trashCount === 6 && s.consistent);
-await button(page, 'Ustawienia książki').click();
+await button(page, 'Kosz').click();
 await button(page, 'Przywróć wszystkie').click();
 await page.waitForTimeout(300);
 s = await state(page);
