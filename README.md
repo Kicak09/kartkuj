@@ -5,7 +5,10 @@ Działa bez internetu i bez serwera: zdjęcia zostają na urządzeniu.
 
 1. **Aparat** sam robi zdjęcie, gdy strona leży nieruchomo, jest ostra i dobrze oświetlona, a potem czeka na przewrócenie kartki.
 2. **Filtry** prostują kartkę, rozcinają rozkładówkę, wyrównują wiersze i czyszczą tło. Zapisane zdjęcie się nie zmienia.
-3. **PDF** powstaje w całości albo w częściach: według stron, megabajtów, równych części lub ręcznych cięć.
+3. **Automat filtrów** odczytuje próbkę 10 losowych zdjęć i wybiera ustawienia, przy których tekst czyta się najlepiej.
+4. **PDF** powstaje w całości albo w częściach: według stron, megabajtów, równych części lub ręcznych cięć.
+5. **Tekst (OCR)**: ta sama książka jako lekki PDF z samymi znakami. Ryciny i tabele można wstawić jako obrazy, zamienić na same napisy albo pominąć.
+6. **Ponowne zdjęcia**: aplikacja wskazuje strony odczytane słabo lub zasłonięte. Przycisk „Sfotografuj ponownie” włącza aparat, a nowe zdjęcia same trafiają na miejsce starych: rozpoznaje je treść strony i wydrukowany numer. Przy wątpliwościach aplikacja pyta, a każdą podmianę można cofnąć.
 
 ## Uruchomienie
 
@@ -18,6 +21,9 @@ npm run build      # typy + gotowa strona w katalogu dist/
 npm run preview    # podgląd zbudowanej wersji razem z trybem offline
 npm test           # galeria, zapis i tryb offline, w Chrome na zbudowanej wersji
 ZDJECIA=/katalog node tests/eksport.mjs         # filtry, eksport i cięcie PDF
+node tests/ksiazka.mjs /katalog                 # sztuczna książka o znanej treści
+TRUDNE=1 KSIAZKA=/katalog2 node tests/tekst.mjs  # trudne strony i ponowne zdjęcia (ksiazka.mjs /katalog2 trudne)
+KSIAZKA=/katalog node tests/tekst.mjs           # automat filtrów i OCR, z pomiarem błędu odczytu
 KAMERA=/film.mjpeg node tests/aparat.mjs        # aparat, z filmem zamiast kamery
 ```
 
@@ -42,11 +48,17 @@ Repozytorium zawiera tylko kod aplikacji. Zdjęcia i książki nie opuszczają u
 | `src/vision/detect.ts` | wykrywanie rogów kartki i linii grzbietu |
 | `src/vision/lines.ts` | przechył i wygięcie wierszy tekstu |
 | `src/vision/frame.ts` | pomiary klatki: ruch, ostrość, odblask, dłoń, odcisk strony |
+| `src/retake.ts` | dopasowanie ponownego zdjęcia do strony książki |
+| `src/imaging/curl.ts` | prostowanie wierszy wygiętych przy grzbiecie |
 | `src/vision/autocapture.ts` | pięciostanowy automat i progi bramek |
 | `src/imaging/geometry.ts` | perspektywa, przechył, łuk i przycięcie jednym próbkowaniem |
 | `src/imaging/tone.ts` | tło, odszumianie, biel i czerń, kontrast, wyostrzenie, Sauvola |
 | `src/imaging/filters.ts` | pięć presetów i zakresy suwaków |
 | `src/imaging/worker.ts`, `client.ts` | przetwarzanie w Web Workerze, ze ścieżką zapasową na wątku głównym |
+| `src/imaging/figures.ts` | wykrywanie rycin, zdjęć i tabel |
+| `src/ocr/engine.ts`, `page.ts` | Tesseract.js i zamiana odczytu na akapity, nagłówki i ryciny |
+| `src/auto.ts` | dobór filtrów na podstawie czytelności próbki |
+| `src/export/text.ts`, `text.worker.ts` | rozpoznawanie całej książki i PDF z tekstem |
 | `src/export/plan.ts`, `names.ts` | podział na części i nazwy plików |
 | `src/export/pdf.ts` | składanie PDF-a z gotowych JPEG-ów, bez wczytywania ich do RAM-u |
 | `src/export/split.worker.ts` | dzielenie gotowego PDF-a (`pdf-lib`) |
@@ -55,6 +67,8 @@ Repozytorium zawiera tylko kod aplikacji. Zdjęcia i książki nie opuszczają u
 
 ## Zasady danych
 
+- Rozpoznawanie tekstu działa na urządzeniu. Silnik, słowniki i czcionki leżą w `ocr/` na tym samym serwerze, pobierają się przy pierwszym użyciu i zostają w osobnej pamięci podręcznej.
+- Akapit odczytany z małą pewnością nie zamienia się w przypadkowe znaki: zostaje obrazem albo dopiskiem „[nieczytelny fragment]”.
 - Zdjęcie po zapisie nigdy się nie zmienia. Obrót, podział, rogi i filtry to opis, z którego podgląd i eksport tworzą wynik.
 - Zapis zdjęcia, metadanych i liczników to jedna transakcja: przerwana nie zostawia po sobie połowy strony.
 - Liczniki książki liczą strony, nie zdjęcia: rozkładówka to dwie.

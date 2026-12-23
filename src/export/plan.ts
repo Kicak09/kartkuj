@@ -20,9 +20,10 @@ const FILE_OVERHEAD = 1500;
 /**
  * Dzieli strony na części. Limity są twarde: powtórzona strona też się do nich liczy.
  * @param sizes waga kolejnych stron w bajtach
+ * @param overhead stała waga każdego pliku, niezależna od liczby stron
  * @param starts numery stron, od których użytkownik zaczyna nowe części (tryb ręczny)
  */
-export function planParts(sizes: number[], split: Split, starts: number[] = []): PartRange[] {
+export function planParts(sizes: number[], split: Split, starts: number[] = [], overhead = FILE_OVERHEAD): PartRange[] {
   const total = sizes.length;
   if (total === 0) return [];
   const firsts: number[] = [1];
@@ -37,7 +38,7 @@ export function planParts(sizes: number[], split: Split, starts: number[] = []):
       break;
     }
     case 'size': {
-      const limit = Math.max(0.1, split.megabytes) * 1e6 - FILE_OVERHEAD;
+      const limit = Math.max(0.1, split.megabytes) * 1e6 - overhead;
       let used = 0;
       let own = 0;
       for (let page = 1; page <= total; page++) {
@@ -68,5 +69,5 @@ export function planParts(sizes: number[], split: Split, starts: number[] = []):
   }));
 }
 
-export const partBytes = (sizes: number[], { from, to }: PartRange): number =>
-  sizes.slice(from - 1, to).reduce((sum, size) => sum + size + PAGE_OVERHEAD, FILE_OVERHEAD);
+export const partBytes = (sizes: number[], { from, to }: PartRange, overhead = FILE_OVERHEAD): number =>
+  sizes.slice(from - 1, to).reduce((sum, size) => sum + size + PAGE_OVERHEAD, overhead);

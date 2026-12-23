@@ -164,8 +164,15 @@ function cleanBorder({ data, width, height, channels }: Raster): void {
     if (y < height - 1) visit(x, y + 1);
   }
   // Druk w cieniu jest wyraźnie ciemniejszy od papieru wokół siebie: taki piksel zostaje.
-  const paper = localMax(data, width, height, channels, g, radius * 3);
-  const isInk = (j: number): boolean => data[j * channels + g]! < paper[j]! * 0.62;
+  if (queue.length === 0) return;
+  const paper = paperAround({ data, width, height, channels }, g, radius * 2);
+  const inky = new Uint8Array(width * height);
+  for (let y = 0, j = 0; y < height; y++) {
+    for (let x = 0; x < width; x++, j++) if (dark[j] && data[j * channels + g]! < paper(x, y) * 0.62) inky[j] = 1;
+  }
+  // Czarny pas szerszy niż kreska litery to blat obok kartki, a nie druk.
+  const slab = dilate(erode(inky, width, height, radius), width, height, radius);
+  const isInk = (j: number): boolean => inky[j] === 1 && slab[j] === 0;
   for (const i of queue) {
     // Piksel zapasu w bok zbiera rozmytą obwódkę cienia.
     for (const j of [i - 1, i, i + 1]) {
@@ -174,27 +181,29 @@ function cleanBorder({ data, width, height, channels }: Raster): void {
   }
 }
 
-/** Najjaśniejsza wartość w kwadratowym oknie: przybliżenie jasności papieru wokół piksela. */
-function localMax(data: Uint8ClampedArray, width: number, height: number, channels: number, g: number, r: number): Uint8Array {
-  const src = new Uint8Array(width * height);
-  for (let i = 0; i < src.length; i++) src[i] = data[i * channels + g]!;
-  const pass = (a: Uint8Array, horizontal: boolean): Uint8Array => {
-    const out = new Uint8Array(a.length);
-    const lines = horizontal ? height : width;
-    const length = horizontal ? width : height;
-    for (let line = 0; line < lines; line++) {
-      for (let k = 0; k < length; k++) {
-        let m = 0;
-        for (let d = Math.max(0, k - r); d <= Math.min(length - 1, k + r); d++) {
-          const v = a[horizontal ? line * width + d : d * width + line]!;
-          if (v > m) m = v;
-        }
-        out[horizontal ? line * width + k : k * width + line] = m;
-      }
+/** Najjaśniejsza wartość w okolicy, liczona na siatce pól: przybliżenie jasności papieru wokół piksela. */
+function paperAround({ data, width, height, channels }: Raster, g: number, size: number): (x: number, y: number) => number {
+  const columns = Math.ceil(width / size);
+  const rows = Math.ceil(height / size);
+  const peak = new Uint8Array(columns * rows);
+  for (let y = 0; y < height; y++) {
+    const row = Math.floor(y / size) * columns;
+    for (let x = 0, i = y * width * channels + g; x < width; x++, i += channels) {
+      const cell = row + Math.floor(x / size);
+      if (data[i]! > peak[cell]!) peak[cell] = data[i]!;
     }
-    return out;
-  };
-  return pass(pass(src, true), false);
+  }
+  const around = new Uint8Array(peak.length);
+  for (let y = 0; y < rows; y++) {
+    for (let x = 0; x < columns; x++) {
+      let best = 0;
+      for (let j = Math.max(0, y - 1); j <= Math.min(rows - 1, y + 1); j++) {
+        for (let i = Math.max(0, x - 1); i <= Math.min(columns - 1, x + 1); i++) best = Math.max(best, peak[j * columns + i]!);
+      }
+      around[y * columns + x] = best;
+    }
+  }
+  return (x, y) => around[Math.floor(y / size) * columns + Math.floor(x / size)]!;
 }
 
 /** Minimum w kwadratowym oknie (osobno w poziomie i w pionie). */
@@ -267,6 +276,9 @@ function smoothGrain({ data, width, height, channels }: Raster, threshold: numbe
   return { data: out, width, height, channels };
 }
 
+/** Najmniejszy odstęp między jasnością druku a punktem bieli, przy którym cienkie kreski zostają. */
+const FAINT_RANGE = 115;
+
 /** Jak ciemny jest druk na tej stronie (najciemniejsze 2% bez marginesów). */
 function inkLevel({ data, width, height, channels }: Raster): number {
   const histogram = new Uint32Array(256);
@@ -280,8 +292,10 @@ function inkLevel({ data, width, height, channels }: Raster): number {
   return percentile(histogram, count, 0.02);
 }
 
-function toneCurve({ whitePoint, blackPoint, gamma, contrast }: Filters, ink: number): Uint8ClampedArray {
+function toneCurve({ whitePoint: chosen, blackPoint, gamma, contrast }: Filters, ink: number): Uint8ClampedArray {
   const curve = new Uint8ClampedArray(256);
+  // Przy bladym lub nieostrym druku niski punkt bieli wybieliłby cienkie kreski razem z przebitkami.
+  const whitePoint = Math.max(chosen, Math.min(228, ink + FAINT_RANGE));
   // Wyblakły druk (jasny nawet w środku kreski) dociągamy do czerni, zamiast wybielać go razem z tłem.
   const black = Math.min(whitePoint - 50, blackPoint + Math.min(85, Math.max(0, ink - 45)));
   const range = Math.max(10, whitePoint - black);

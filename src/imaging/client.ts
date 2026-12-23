@@ -1,6 +1,6 @@
 import type { MasterProfile, ProcessedImage } from '../types';
 import type { CanvasKit } from './master';
-import { runJob, type Job, type JobResult, type OutlineJob, type PageImage, type RenderJob, type Source } from './tasks';
+import { runJob, type Job, type JobResult, type OutlineJob, type PageImage, type RenderJob, type Source, type TextJob, type TextPage, type TrialJob } from './tasks';
 import type { WorkerReply, WorkerRequest } from './worker';
 
 const TIMEOUT_MS = 45_000;
@@ -126,3 +126,8 @@ export const renderPages = (job: Omit<RenderJob, 'kind'>): Promise<PageImage[]> 
 
 export const detectOutline = (job: Omit<OutlineJob, 'kind'>): Promise<JobResult['outline']> =>
   run({ kind: 'outline', ...job }) as Promise<JobResult['outline']>;
+
+export const trialStrips = (job: Omit<TrialJob, 'kind'>): Promise<Blob[]> => run({ kind: 'trial', ...job }) as Promise<Blob[]>;
+
+export const textPages = (job: Omit<TextJob, 'kind'>): Promise<TextPage[]> =>
+  run({ kind: 'text', ...job }) as Promise<TextPage[]>;

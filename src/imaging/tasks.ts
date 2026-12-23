@@ -3,6 +3,7 @@ import type { Filters, Output } from './filters';
 import type { Outline } from './geometry';
 import { buildMaster, context, release, type CanvasKit } from './master';
 import { findOutline, renderPhoto, toImageData } from './render';
+import { textPages, trialStrips, type Box } from './reading';
 
 export type Source = Blob | ImageBitmap;
 
@@ -27,7 +28,37 @@ export interface OutlineJob {
   rotation: Rotation;
   spread: boolean;
 }
-export type Job = MasterJob | RenderJob | OutlineJob;
+/** Ten sam pas tekstu w kilku wersjach filtrów, do porównania czytelności. */
+export interface TrialJob {
+  kind: 'trial';
+  source: Source;
+  rotation: Rotation;
+  spread: boolean;
+  outline: Outline | null;
+  side: 0 | 1;
+  candidates: Filters[];
+  output: Output;
+}
+/** Strony przygotowane do rozpoznania tekstu. */
+export interface TextJob {
+  kind: 'text';
+  source: Source;
+  rotation: Rotation;
+  spread: boolean;
+  outline: Outline | null;
+  filters: Filters;
+}
+export type Job = MasterJob | RenderJob | OutlineJob | TrialJob | TextJob;
+
+export interface TextPage {
+  /** Strona z zamalowanymi rycinami i tabelami. */
+  text: Blob;
+  /** Ta sama strona w kolorze, z łagodną obróbką: z niej wycinamy ryciny. null = bez rycin. */
+  soft: Blob | null;
+  figures: Box[];
+  width: number;
+  height: number;
+}
 
 export interface PageImage {
   image: Blob;
@@ -39,6 +70,8 @@ export interface JobResult {
   master: ProcessedImage;
   render: PageImage[];
   outline: { outline: Outline; found: boolean };
+  trial: Blob[];
+  text: TextPage[];
 }
 
 /** Rozpakowane zdjęcie wraz z orientacją EXIF, której dekoder nie uwzględnił. */
@@ -56,6 +89,25 @@ export async function runJob(kit: CanvasKit, job: Job, decoded: Decoded): Promis
 
   const pixels = readRotated(kit, image, width, height, job.rotation);
   if (job.kind === 'outline') return findOutline(pixels, job.spread);
+
+  if (job.kind === 'trial') {
+    const strips: Blob[] = [];
+    for (const strip of trialStrips(pixels, job)) strips.push(await encode(kit, toImageData(strip), job.output.quality / 100));
+    return strips;
+  }
+  if (job.kind === 'text') {
+    const pages: TextPage[] = [];
+    for (const { text, soft, figures } of textPages(pixels, job)) {
+      pages.push({
+        text: await encode(kit, toImageData(text), 0.92),
+        soft: soft && (await encode(kit, toImageData(soft), 0.85)),
+        figures,
+        width: text.width,
+        height: text.height,
+      });
+    }
+    return pages;
+  }
 
   const pages: PageImage[] = [];
   for (const { after, before } of renderPhoto(pixels, job)) {

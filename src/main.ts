@@ -48,7 +48,7 @@ async function route(): Promise<void> {
     }
     openBook = null;
     if (section === 'ksiazka' && bookId) {
-      if (part === 'aparat') await mount(cameraView(bookId, go));
+      if (part === 'aparat') await mount(cameraView(bookId, go, pageId === 'ponownie'));
       else if (part === 'pdf') await mount(exportView(bookId, go));
       else await mount(studioView(bookId, pageId || null, go));
       return;

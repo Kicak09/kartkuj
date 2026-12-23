@@ -1,14 +1,14 @@
 import { Camera } from '../camera';
-import { addPage, getBook, getThumbs, listPages, restorePages, trashPages, updateBook } from '../db';
+import { addPage, getBook, getThumbs, listPages, listTexts, restorePages, trashPages, updateBook } from '../db';
 import { keepAwake, requestPersistence } from '../device';
 import { signalCaptured, signalFailed, unlockSound } from '../feedback';
 import { processImage } from '../imaging/client';
 import type { Point } from '../imaging/geometry';
 import { QUALITY } from '../quality';
 import { readCalibration, readTurn, writeCalibration, writeCapture, writeTurn } from '../resume';
-import { countPages, spreadProfile } from '../spread';
+import { countPages, numberPages, spreadProfile } from '../spread';
 import type { Book, PageMeta, Rotation } from '../types';
-import { errorText, pagesText } from '../util';
+import { errorText, pagesText, photosText } from '../util';
 import { AutoCapture, DEFAULT_CALIBRATION, type Calibration, type Decision } from '../vision/autocapture';
 import { Analysis } from '../vision/client';
 import type { Metrics } from '../vision/frame';
@@ -36,8 +36,9 @@ function unrotate({ x, y }: Point, turn: Rotation): Point {
   }
 }
 
-export function cameraView(bookId: string, go: (hash: string, replace?: boolean) => void): View {
-  const base = `#/ksiazka/${bookId}`;
+/** `retake`: ponowne zdjęcia stron, które już są w książce. Miejsce znajdzie im ekran eksportu. */
+export function cameraView(bookId: string, go: (hash: string, replace?: boolean) => void, retake = false): View {
+  const base = `#/ksiazka/${bookId}${retake ? '/pdf' : ''}`;
   const camera = new Camera();
   const analysis = new Analysis();
   const calibration: Calibration = { ...DEFAULT_CALIBRATION, ...readCalibration() };
@@ -63,10 +64,11 @@ export function cameraView(bookId: string, go: (hash: string, replace?: boolean)
   const overlay = h('canvas', { class: 'finder-overlay' });
   const flash = h('div', { class: 'finder-flash' });
   const hint = h('p', { class: 'finder-hint', role: 'status' }, 'Włączam aparat');
-  const finder = h('div', { class: 'finder' }, camera.video, overlay, flash, hint);
+  const wanted = h('p', { class: 'finder-wanted' });
+  const finder = h('div', { class: 'finder' }, camera.video, overlay, flash, hint, wanted);
   const count = h('span', {});
   const lastImage = h('img', { alt: 'Ostatnie zdjęcie' });
-  const last = h('button', { type: 'button', class: 'last-shot', onclick: () => go(base) }, lastImage, count);
+  const last = h('button', { type: 'button', class: 'last-shot', onclick: () => void leave() }, lastImage, count);
   const shutter = h('button', { type: 'button', class: 'shutter', 'aria-label': 'Zrób zdjęcie', onclick: () => void shoot() });
   const repeat = tool('repeat', 'Powtórz', () => void repeatLast());
   const autoButton = h('button', { type: 'button', class: 'switch', onclick: () => setAutomatic(!automatic) });
@@ -101,7 +103,7 @@ export function cameraView(bookId: string, go: (hash: string, replace?: boolean)
     h(
       'div',
       { class: 'camera-top' },
-      iconButton('close', 'Zakończ fotografowanie', () => go(base)),
+      iconButton('close', 'Zakończ fotografowanie', () => void leave()),
       autoButton,
       spreadButton,
       turnButton,
@@ -119,8 +121,22 @@ export function cameraView(bookId: string, go: (hash: string, replace?: boolean)
     autoButton.setAttribute('aria-pressed', String(automatic));
     spreadButton.textContent = book.capture === 'spread' ? '2 strony' : '1 strona';
     spreadButton.setAttribute('aria-pressed', String(book.capture === 'spread'));
-    count.textContent = pagesText(countPages(saved) + backlog * (book.capture === 'spread' ? 2 : 1));
+    count.textContent = retake ? photosText(saved.length + backlog) : pagesText(countPages(saved) + backlog * (book.capture === 'spread' ? 2 : 1));
     repeat.disabled = saved.length === 0 && backlog === 0;
+  }
+
+  /** Ekran eksportu od razu dopasowuje ponowne zdjęcia, więc najpierw muszą się zapisać wszystkie. */
+  async function leave(): Promise<void> {
+    if (retake) await queue;
+    if (alive) go(base);
+  }
+
+  async function showWanted(pages: PageMeta[]): Promise<void> {
+    const weak = new Set((await listTexts(bookId)).filter((record) => record.doubtful).map(({ id }) => id));
+    const kept = pages.filter((page) => !page.retake);
+    const numbers = numberPages(kept).flatMap(({ from, to }, i) => (from === to ? [0] : [0, 1]).filter((side) => weak.has(`${kept[i]!.id}:${side}`)).map((side) => from + side));
+    const shown = numbers.slice(0, 12).join(', ') + (numbers.length > 12 ? ` i ${numbers.length - 12} innych` : '');
+    wanted.textContent = `${numbers.length > 0 ? `Do powtórki: ${shown}. ` : ''}Kolejność dowolna, strony trafią na swoje miejsca same.`;
   }
 
   async function showLast(): Promise<void> {
@@ -150,7 +166,7 @@ export function cameraView(bookId: string, go: (hash: string, replace?: boolean)
       failure.replaceChildren(
         h('p', {}, errorText(error)),
         h('button', { type: 'button', class: 'button primary', onclick: () => void startCamera() }, 'Spróbuj ponownie'),
-        h('button', { type: 'button', class: 'button quiet', onclick: () => go(base) }, 'Wróć i dodaj zdjęcia z galerii'),
+        h('button', { type: 'button', class: 'button quiet', onclick: () => void leave() }, 'Wróć i dodaj zdjęcia z galerii'),
       );
     }
   }
@@ -319,7 +335,7 @@ export function cameraView(bookId: string, go: (hash: string, replace?: boolean)
       // Zapis idzie w tle, podgląd i automat pracują dalej.
       queue = queue.then(async () => {
         try {
-          saved.push(await addPage(id, await processImage(source, profile), name, null, { rotation, layout: capture }));
+          saved.push(await addPage(id, await processImage(source, profile), name, null, { rotation, layout: capture }, retake));
         } catch (error) {
           signalFailed(calibration.sound);
           toast(`Zdjęcie nie zostało zapisane. ${errorText(error)}`, { sticky: true });
@@ -390,7 +406,8 @@ export function cameraView(bookId: string, go: (hash: string, replace?: boolean)
     if (!nextBook) return go('#/', true);
     const first = book === null;
     book = nextBook;
-    saved = pages;
+    saved = retake ? pages.filter((page) => page.retake) : pages;
+    if (first && retake) void showWanted(pages);
     document.title = `Aparat – ${book.title}`;
     renderControls();
     void showLast();
@@ -405,7 +422,7 @@ export function cameraView(bookId: string, go: (hash: string, replace?: boolean)
     if (event.key === ' ' && !(event.target as HTMLElement).closest('button, input')) {
       event.preventDefault();
       void shoot();
-    } else if (event.key === 'Escape') go(base);
+    } else if (event.key === 'Escape') void leave();
   };
   document.addEventListener('keydown', onKey);
 

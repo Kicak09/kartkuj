@@ -85,6 +85,8 @@ export interface WarpOptions {
   insetY: number;
   /** Wygięcie wierszy do wyprostowania: przesunięcie w pionie (ułamek wysokości) dla położenia u. */
   bend?: (u: number) => number;
+  /** Dodatkowe przesunięcie w pionie zależne od miejsca na gotowej stronie (ułamek jej wysokości). */
+  curl?: (u: number, v: number) => number;
 }
 
 /** Prostuje stronę jednym próbkowaniem: perspektywa, przechył i przycięcie naraz, bez zbędnego rozmywania. */
@@ -110,7 +112,18 @@ export function warpPage(source: Raster, options: WarpOptions): Raster {
   // Oś łuku jest prostopadła do wierszy, więc wystarczy jedna wartość na kolumnę wyniku.
   const lift = new Float32Array(width);
   if (options.bend) for (let x = 0; x < width; x++) lift[x] = options.bend((x + 0.5) / width) * (1 - 2 * insetY);
+  // Reszta łuku zmienia się powoli, więc wystarczy ją policzyć co kilka pikseli.
+  const { curl } = options;
+  const STEP = 8;
+  const extra = new Float32Array(width + STEP + 1);
   for (let y = 0; y < height; y++) {
+    if (curl && y % 4 === 0) {
+      for (let x = 0; x < width + STEP; x += STEP) extra[x] = curl((x + 0.5) / width, (y + 0.5) / height) * (1 - 2 * insetY);
+      for (let x = 0; x < width; x++) {
+        const from = x - (x % STEP);
+        extra[x] = extra[from]! + ((extra[from + STEP]! - extra[from]!) * (x - from)) / STEP;
+      }
+    }
     const dy = y + 0.5 - height / 2;
     let u = centreU + ((0.5 - width / 2) * cos - dy * sin) * spanU;
     let v = 0.5 + ((0.5 - width / 2) * sin + dy * cos) * spanV;
@@ -119,7 +132,7 @@ export function warpPage(source: Raster, options: WarpOptions): Raster {
     let o = y * width * channels;
     for (let x = 0; x < width; x++, u += du, v += dv, o += channels) {
       // Poza stroną zostaje biel: ani blat, ani sąsiednia strona nie trafiają do wyniku.
-      const t = v + lift[x]!;
+      const t = v + lift[x]! + extra[x]!;
       if (u < 0 || u > 1 || t < 0 || t > 1) continue;
       const w = 1 / (g * u + h * t + 1);
       const sx = (a * u + b * t + c) * w - 0.5;

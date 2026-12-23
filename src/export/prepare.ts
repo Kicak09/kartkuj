@@ -6,13 +6,17 @@ import { isSpread } from '../spread';
 import type { Book, PageMeta, RenderInfo } from '../types';
 
 /** Zwiększ po zmianie algorytmu, żeby stare przygotowane strony powstały od nowa. */
-const ENGINE = 1;
+const ENGINE = 3;
 
 export const filtersFor = (book: Book, page: PageMeta): Filters => page.filters ?? book.filters;
 
 /** Skrót wszystkiego, co wpływa na wygląd strony. */
 export function renderKey(book: Book, page: PageMeta): string {
-  const text = JSON.stringify([ENGINE, page.rotation, isSpread(page), page.outline, filtersFor(book, page), book.output]);
+  return hashText([ENGINE, page.rotation, isSpread(page), page.outline, filtersFor(book, page), book.output]);
+}
+
+export function hashText(parts: unknown[]): string {
+  const text = JSON.stringify(parts);
   let hash = 0x811c9dc5;
   let second = 5381;
   for (let i = 0; i < text.length; i++) {
@@ -22,14 +26,19 @@ export function renderKey(book: Book, page: PageMeta): string {
   return `${(hash >>> 0).toString(36)}${(second >>> 0).toString(36)}`;
 }
 
+export async function getMasterOrFail(pageId: string): Promise<Blob> {
+  const source = await getMaster(pageId);
+  if (!source) throw new Error('Nie udało się wczytać zdjęcia.');
+  return source;
+}
+
 export async function renderPage(
   page: PageMeta,
   filters: Filters,
   output: Output,
   before: boolean,
 ): Promise<PageImage[]> {
-  const source = await getMaster(page.id);
-  if (!source) throw new Error('Nie udało się wczytać zdjęcia.');
+  const source = await getMasterOrFail(page.id);
   return renderPages({ source, rotation: page.rotation, spread: isSpread(page), outline: page.outline, filters, output, before });
 }
 

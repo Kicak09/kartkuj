@@ -2,6 +2,9 @@
    Zdjęcia stron nie przechodzą przez ten plik - leżą wyłącznie w IndexedDB. */
 const VERSION = '__VERSION__';
 const CACHE = `kartkuj-${VERSION}`;
+/* Silnik OCR, słowniki i czcionki (ponad 10 MB): osobno, pobierane dopiero przy pierwszym użyciu. */
+const OCR_CACHE = 'ocr-kartkuj-__OCR__';
+const OCR_BASE = new URL('ocr/', self.location).href;
 const PRECACHE = /* __PRECACHE__ */ [];
 
 self.addEventListener('install', (event) => {
@@ -14,7 +17,7 @@ self.addEventListener('activate', (event) => {
   event.waitUntil(
     (async () => {
       const names = await caches.keys();
-      await Promise.all(names.filter((n) => n.startsWith('kartkuj-') && n !== CACHE).map((n) => caches.delete(n)));
+      await Promise.all(names.filter((n) => (n.startsWith('kartkuj-') && n !== CACHE) || (n.startsWith('ocr-kartkuj-') && n !== OCR_CACHE)).map((n) => caches.delete(n)));
       await self.clients.claim();
     })(),
   );
@@ -30,7 +33,8 @@ self.addEventListener('fetch', (event) => {
   if (request.method !== 'GET' || new URL(request.url).origin !== self.location.origin) return;
   event.respondWith(
     (async () => {
-      const cache = await caches.open(CACHE);
+      const isOcr = request.url.startsWith(OCR_BASE);
+      const cache = await caches.open(isOcr ? OCR_CACHE : CACHE);
       const cached = await cache.match(request.mode === 'navigate' ? './' : request, {
         ignoreSearch: true,
         ignoreVary: true, // hostingi dodają nagłówek Vary, który inaczej unieważnia trafienie
@@ -41,7 +45,7 @@ self.addEventListener('fetch', (event) => {
       // Brakujące pliki aplikacji dopisujemy z powrotem przy pierwszym połączeniu z siecią.
       const url = request.mode === 'navigate' ? './' : request.url;
       const own = PRECACHE.some((entry) => new URL(entry, self.location).href === new URL(url, self.location).href);
-      if (own && response.ok && !response.redirected) await cache.put(url, response.clone());
+      if ((own || isOcr) && response.ok && !response.redirected) await cache.put(url, response.clone());
       return response;
     })(),
   );

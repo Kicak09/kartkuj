@@ -1,9 +1,12 @@
+import { findBestFilters } from '../auto';
+import { keepAwake } from '../device';
 import { getBook, listPages, setFilters, setOutline, updateBook } from '../db';
 import { averagePageBytes, filtersFor, renderPage } from '../export/prepare';
-import { PRESET_IDS, PRESETS, presetOf, SHAPE_CONTROLS, TONE_CONTROLS, type ColorMode, type Filters, type Output } from '../imaging/filters';
+import { PRESET_IDS, PRESETS, presetOf, SHAPE_CONTROLS, TONE_CONTROLS, type ColorMode, type Filters, type Output, type PresetId } from '../imaging/filters';
 import type { PageImage } from '../imaging/tasks';
 import { countPages, isSpread, numberPages, numbersText } from '../spread';
 import type { Book, PageMeta } from '../types';
+import { stopEngine } from '../ocr/engine';
 import { errorText, formatBytes, plural } from '../util';
 import { Compare } from './compare';
 import { check, segments, slider } from './controls';
@@ -57,11 +60,24 @@ export function studioView(bookId: string, startPage: string | null, go: (hash: 
     id,
     button: h(
       'button',
-      { type: 'button', class: 'preset', onclick: () => void change({ ...PRESETS[id].filters }) },
+      { type: 'button', class: 'preset', onclick: () => usePreset(id) },
       h('strong', {}, PRESETS[id].label),
       h('small', {}, PRESETS[id].hint),
     ),
   }));
+  const autoText = h('p', { role: 'status' });
+  const autoProgress = h('progress', { max: 1, value: 0 });
+  const autoButton = h('button', { type: 'button', class: 'button primary', onclick: () => void auto() });
+  const autoBox = h('div', { class: 'auto-box' }, autoText, autoProgress, autoButton);
+  /** Preset, od którego zaczęły się ręczne zmiany w zakładce Obraz. */
+  let basePreset: PresetId = 'standard';
+  const resetText = h('p', {});
+  const resetRow = h(
+    'div',
+    { class: 'reset-row' },
+    resetText,
+    h('button', { type: 'button', class: 'button quiet', onclick: () => usePreset(basePreset) }, 'Przywróć preset'),
+  );
   const modeButtons = segments<ColorMode>(
     'Kolor',
     [{ id: 'gray', label: 'Szarość' }, { id: 'color', label: 'Kolor' }, { id: 'binary', label: 'Czerń i biel' }],
@@ -110,8 +126,8 @@ export function studioView(bookId: string, startPage: string | null, go: (hash: 
     h(
       'div',
       { class: 'studio-sections' },
-      section('preset', 'Presety', ...presetButtons.map((p) => p.button)),
-      section('tone', 'Obraz', modeButtons.element, modeNote, ...pick(TONE_CONTROLS)),
+      section('preset', 'Presety', autoBox, ...presetButtons.map((p) => p.button)),
+      section('tone', 'Obraz', resetRow, modeButtons.element, modeNote, ...pick(TONE_CONTROLS)),
       section(
         'shape',
         'Kształt',
@@ -187,6 +203,75 @@ export function studioView(bookId: string, startPage: string | null, go: (hash: 
     schedule();
   }
 
+  /** Preset zawsze zaczyna od zera: ręczne zmiany obrazu i kształtu znikają, ale można je cofnąć. */
+  function usePreset(id: PresetId): void {
+    if (!book) return;
+    const old = edited();
+    const manual = presetOf(old) === null;
+    basePreset = id;
+    change({ ...PRESETS[id].filters });
+    if (manual) toast(`Ustawienia wyzerowane do presetu „${PRESETS[id].label}”.`, { action: { label: 'Cofnij', run: () => alive && change(old) } });
+  }
+
+  let searching: AbortController | null = null;
+  async function auto(): Promise<void> {
+    if (searching) return searching.abort();
+    if (!book) return;
+    flush();
+    const controller = (searching = new AbortController());
+    const release = keepAwake();
+    renderAuto(0, 0);
+    try {
+      const result = await findBestFilters(book, pages, renderAuto, controller.signal);
+      if (!alive || controller.signal.aborted) return;
+      if (!result) {
+        toast('Na wylosowanych zdjęciach nie ma tekstu, więc nie da się porównać ustawień.');
+        return;
+      }
+      const percent = (value: number): string => `${Math.round(value * 100)}%`;
+      if (result.after === result.before) {
+        toast('Obecne ustawienia czytają się najlepiej, niczego nie zmieniam.');
+        return;
+      }
+      const old = book.filters;
+      scope = 'book';
+      change(result.filters);
+      flush();
+      toast(`Dobrane na podstawie ${plural(result.photos, 'zdjęcia', 'zdjęć', 'zdjęć')}. Czytelność: ${percent(result.before)} → ${percent(result.after)}.`, {
+        sticky: true,
+        action: {
+          label: 'Cofnij',
+          run: () => {
+            if (!alive) return;
+            scope = 'book';
+            change(old);
+          },
+        },
+      });
+    } catch (error) {
+      toast(errorText(error), { sticky: true });
+    } finally {
+      release();
+      searching = null;
+      void stopEngine();
+      if (alive) renderAuto(0, 0);
+    }
+  }
+
+  function renderAuto(done: number, total: number): void {
+    const running = searching !== null;
+    autoButton.textContent = running ? 'Przerwij' : 'Dobierz automatycznie';
+    autoProgress.hidden = !running;
+    autoProgress.max = total || 1;
+    autoProgress.value = done;
+    autoText.textContent = !running
+      ? 'Aplikacja odczyta próbkę do 10 losowych zdjęć i wybierze ustawienia, przy których tekst czyta się najlepiej.'
+      : total === 0
+        ? 'Uruchamiam rozpoznawanie tekstu…'
+        : `Porównuję ustawienia: ${done} z ${total}. Zostań na tym ekranie.`;
+  }
+  renderAuto(0, 0);
+
   function changeOutput(part: Partial<Output>): void {
     if (!book) return;
     const output = { ...book.output, ...part };
@@ -261,6 +346,9 @@ export function studioView(bookId: string, startPage: string | null, go: (hash: 
       );
     }
     const preset = presetOf(filters);
+    if (preset) basePreset = preset;
+    resetRow.hidden = preset !== null;
+    resetText.textContent = `Zmienione względem presetu „${PRESETS[basePreset].label}”.`;
     presetButtons.forEach(({ id, button }) => button.setAttribute('aria-pressed', String(id === preset)));
     modeButtons.set(filters.mode);
     modeNote.hidden = filters.mode !== 'binary';
@@ -390,6 +478,7 @@ export function studioView(bookId: string, startPage: string | null, go: (hash: 
     },
     destroy() {
       alive = false;
+      searching?.abort();
       flush();
       clearTimeout(renderTimer);
       clearTimeout(estimateTimer);

@@ -1,12 +1,20 @@
-import { clearRenders, getBook, getRenders, listPages, setCuts, updateBook } from '../db';
+import { clearRenders, clearTexts, getBook, getRenders, getThumbs, keepRetake, listPages, replacePage, setCuts, trashPages, updateBook } from '../db';
 import { keepAwake } from '../device';
 import { partFileName, partLabel } from '../export/names';
 import { buildPdf } from '../export/pdf';
 import { partBytes, planParts } from '../export/plan';
+import { buildTextPdf, readRecognized, readTexts, recognize, TEXT_FILE_OVERHEAD, textBytes } from '../export/text';
+import type { FigureMode, TextSettings } from '../export/text-settings';
+import { mendBreaks, vocabularyOf } from '../ocr/page';
+import { LANGUAGES, stopEngine, type Language } from '../ocr/engine';
 import { averagePageBytes, prepare, readPrepared } from '../export/prepare';
-import { countPages, isSpread, numberPages } from '../spread';
-import type { Book, PageMeta, RenderInfo } from '../types';
-import { errorText, formatBytes, pagesText } from '../util';
+import { importFiles } from '../import';
+import { startJob } from '../job';
+import { placeRetake } from '../retake';
+import { countPages, isSpread, numberPages, numbersText } from '../spread';
+import type { Book, PageMeta, RenderInfo, TextRecord } from '../types';
+import { errorText, formatBytes, pagesText, photosText, plural } from '../util';
+import { segments } from './controls';
 import { numberInput } from './dialogs';
 import { h, iconButton } from './dom';
 import { namingControls, partList, splitControls, type PartView } from './split-controls';
@@ -14,6 +22,12 @@ import { toast } from './toast';
 import type { View } from './view';
 
 const HEAVY_BYTES = 150e6;
+
+const FIGURE_MODES: Array<{ id: FigureMode; label: string; hint: string }> = [
+  { id: 'image', label: 'Wstaw jako obrazy', hint: 'Rycina, zdjęcie lub tabela trafia w swoje miejsce między akapitami.' },
+  { id: 'labels', label: 'Tylko napisy z rycin', hint: 'Bez obrazów. Zostają opisy schematów i zawartość tabel, jeśli da się je pewnie odczytać.' },
+  { id: 'none', label: 'Pomiń ryciny', hint: 'Sam tekst książki, razem z podpisami typu „Rys. 1”.' },
+];
 
 /** Numery stron książki, od których zaczynają się nowe części. */
 export function cutStarts(pages: PageMeta[]): number[] {
@@ -27,7 +41,13 @@ export function cutStarts(pages: PageMeta[]): number[] {
 export function exportView(bookId: string, go: (hash: string, replace?: boolean) => void): View {
   let book: Book | null = null;
   let pages: PageMeta[] = [];
+  /** Ponowne zdjęcia czekające na dopasowanie do stron. */
+  let retakes: PageMeta[] = [];
+  /** Zdjęcia, przy których trzeba zapytać, z podpowiedziami. */
+  let unplaced = new Map<string, { guesses: PageMeta[]; thumb: string | null }>();
+  let replaced: Array<{ old: PageMeta; next: PageMeta }> = [];
   let prepared: Array<RenderInfo[] | null> = [];
+  let recognized: Array<TextRecord[] | null> = [];
   let average: number | null = null;
   let running: AbortController | null = null;
   let alive = true;
@@ -38,9 +58,55 @@ export function exportView(bookId: string, go: (hash: string, replace?: boolean)
 
   const summary = h('p', {});
   const status = h('p', { class: 'prepare-status', role: 'status' });
+  const doubts = h('div', { class: 'doubts' });
+  const retakeBox = h('div', { class: 'retakes' });
+  const picker = h('input', {
+    type: 'file',
+    accept: 'image/jpeg,image/png,image/webp',
+    multiple: true,
+    hidden: true,
+    onchange: () => {
+      const files = [...(picker.files ?? [])];
+      picker.value = '';
+      if (files.length > 0) void addRetakes(files);
+    },
+  });
   const progress = h('progress', { max: 1, value: 0 });
   const prepareButton = h('button', { type: 'button', class: 'button primary large', onclick: () => void toggle() });
   const clearButton = h('button', { type: 'button', class: 'link', onclick: () => void clear() }, 'Usuń przygotowane strony, żeby zwolnić miejsce');
+
+  const contentButtons = segments<Book['content']>(
+    'Rodzaj pliku',
+    [{ id: 'photos', label: 'Zdjęcia stron' }, { id: 'text', label: 'Tekst (OCR)' }],
+    (content) => {
+      if (!book || running) return;
+      book.content = content;
+      void updateBook(bookId, { content }).catch((error) => toast(errorText(error)));
+      renderAll();
+    },
+  );
+  const contentHint = h('p', {});
+  const changeText = async (part: Partial<TextSettings>): Promise<void> => {
+    if (!book || running) return;
+    book.text = { ...book.text, ...part };
+    await updateBook(bookId, { text: book.text }).catch((error) => toast(errorText(error)));
+    if (part.language) recognized = await readRecognized(book, pages);
+    if (alive) renderAll();
+  };
+  const languageButtons = segments<Language>('Język książki', LANGUAGES, (language) => void changeText({ language }));
+  const figureChoices = FIGURE_MODES.map(({ id, label, hint }) => {
+    const input = h('input', { type: 'radio', name: 'figures', onchange: () => void changeText({ figures: id }) });
+    return { id, input, element: h('label', { class: 'choice' }, input, h('span', {}, h('strong', {}, label), h('small', {}, hint))) };
+  });
+  const textSection = h(
+    'section',
+    { class: 'export-section' },
+    h('h2', {}, 'Ryciny, zdjęcia i tabele'),
+    h('p', {}, 'Są wykrywane zawsze, żeby napisy z rysunków nie mieszały się z tekstem. Wybór możesz zmienić także po rozpoznaniu, bez czytania od nowa.'),
+    h('div', { class: 'figure-modes', role: 'radiogroup', 'aria-label': 'Co zrobić z rycinami' }, ...figureChoices.map((c) => c.element)),
+    h('h2', {}, 'Język książki'),
+    languageButtons.element,
+  );
 
   const cutInput = numberInput(2, 2, 2);
   const cutList = h('ul', { class: 'cut-list' });
@@ -94,7 +160,9 @@ export function exportView(bookId: string, go: (hash: string, replace?: boolean)
       h(
         'div',
         { class: 'export-settings' },
-        h('section', { class: 'export-section' }, h('h2', {}, 'Strony'), status, progress, prepareButton, clearButton),
+        h('section', { class: 'export-section' }, h('h2', {}, 'Co ma być w pliku'), contentButtons.element, contentHint),
+        textSection,
+        h('section', { class: 'export-section' }, h('h2', {}, 'Strony'), status, retakeBox, doubts, picker, progress, prepareButton, clearButton),
         h('section', { class: 'export-section' }, h('h2', {}, 'Podział'), splitting.element),
         h('section', { class: 'export-section' }, h('h2', {}, 'Nazwy plików'), naming.element),
       ),
@@ -108,8 +176,79 @@ export function exportView(bookId: string, go: (hash: string, replace?: boolean)
   const flat = (): Array<RenderInfo | null> =>
     pages.flatMap((page, i): Array<RenderInfo | null> => prepared[i] ?? (isSpread(page) ? [null, null] : [null]));
 
-  function renderStatus(done = prepared.filter(Boolean).length): void {
+  const isText = (): boolean => book?.content === 'text';
+
+  function renderAll(): void {
     if (!book) return;
+    contentButtons.set(book.content);
+    contentHint.textContent = isText()
+      ? 'Lekki PDF z samymi znakami: można go przeszukiwać, kopiować i podać modelowi językowemu. Akapity, których nie da się odczytać, zostają obrazkami.'
+      : 'PDF ze zdjęciami oczyszczonych stron.';
+    textSection.hidden = !isText();
+    languageButtons.set(book.text.language);
+    figureChoices.forEach(({ id, input }) => (input.checked = id === book!.text.figures));
+    renderStatus();
+    renderParts();
+  }
+
+  /** Strony, które warto obejrzeć i w razie potrzeby sfotografować jeszcze raz. */
+  function renderDoubts(): void {
+    const numbers = numberPages(pages);
+    const weak = isText() && !running
+      ? pages.flatMap((page, i) => (recognized[i] ?? []).filter((record) => record.doubtful).map(({ side }) => ({ page, number: numbers[i]!.from + side })))
+      : [];
+    doubts.hidden = weak.length === 0;
+    doubts.replaceChildren(
+      h('p', {}, 'Te strony odczytały się słabo albo coś je zasłania, na przykład palec lub cień. Obejrzyj je i w razie potrzeby sfotografuj ponownie, w dowolnej kolejności. Nowe zdjęcia same trafią na swoje miejsce.'),
+      h(
+        'div',
+        { class: 'chips' },
+        ...weak.map(({ page, number }) => h('button', { type: 'button', class: 'chip', 'aria-label': `Pokaż stronę ${number}`, onclick: () => go(`${base}/${page.id}`) }, String(number))),
+      ),
+      h('button', { type: 'button', class: 'button primary', onclick: () => go(`${base}/aparat/ponownie`) }, 'Sfotografuj ponownie'),
+      h('button', { type: 'button', class: 'link', onclick: () => picker.click() }, 'Wybierz ponowne zdjęcia z galerii'),
+    );
+  }
+
+  let startedAt = 0;
+  let startedWith = 0;
+  function renderTextStatus(done: number): void {
+    const total = pages.length;
+    const ready = done === total;
+    summary.textContent = `${book!.title}, ${pagesText(countPages(pages))}`;
+    progress.max = total;
+    progress.value = done;
+    progress.hidden = ready || (done === 0 && !running);
+    clearButton.hidden = done === 0 || running !== null;
+    clearButton.textContent = 'Usuń rozpoznany tekst i zacznij od nowa';
+    prepareButton.hidden = ready;
+    prepareButton.textContent = running ? 'Przerwij' : done > 0 ? 'Rozpoznaj pozostałe strony' : 'Rozpoznaj tekst';
+    if (ready) {
+      const items = recognized.flatMap((records) => records ?? []).flatMap((record) => record.items);
+      const figures = items.filter((item) => item.kind === 'figure').length;
+      const unsure = items.filter((item) => item.kind === 'unsure').length;
+      const found = `Ryciny, zdjęcia i tabele: ${figures}.`;
+      const unread =
+        unsure === 0
+          ? 'Wszystkie akapity udało się odczytać.'
+          : `${plural(unsure, 'fragment jest nieczytelny', 'fragmenty są nieczytelne', 'fragmentów jest nieczytelnych')} i ${unsure === 1 ? 'zostaje' : 'zostają'} ${book!.text.figures === 'image' ? 'jako obraz' : 'oznaczone w tekście'}.`;
+      status.textContent = `Tekst jest gotowy. ${found} ${unread}`;
+    } else if (running) {
+      const read = done - startedWith;
+      const left = read > 1 ? (((Date.now() - startedAt) / read) * (total - done)) / 60_000 : null;
+      const time = left === null ? '' : left < 1 ? ' Została mniej niż minuta.' : ` Zostało około ${Math.ceil(left)} min.`;
+      status.textContent = `Czytam: ${done} z ${total} zdjęć.${time} Zostań na tym ekranie. Możesz przerwać, a odczytane strony zostaną.`;
+    } else if (done > 0) status.textContent = `Odczytane ${done} z ${total} zdjęć.`;
+    else status.textContent = 'Czytanie odbywa się na tym urządzeniu, zdjęcia nigdzie nie są wysyłane. Za pierwszym razem pobiera się silnik (ok. 7 MB), potem działa bez internetu.';
+  }
+
+  function renderStatus(done?: number): void {
+    if (!book) return;
+    renderDoubts();
+    renderRetakes();
+    if (isText()) return renderTextStatus(done ?? recognized.filter(Boolean).length);
+    done ??= prepared.filter(Boolean).length;
+    clearButton.textContent = 'Usuń przygotowane strony, żeby zwolnić miejsce';
     const total = pages.length;
     const ready = done === total;
     const count = pagesText(countPages(pages));
@@ -132,33 +271,47 @@ export function exportView(bookId: string, go: (hash: string, replace?: boolean)
   function renderParts(): void {
     if (!book) return;
     const { title, split, naming: names } = book;
+    const text = isText();
     const all = flat();
-    const ready = all.every(Boolean);
-    const sizes = all.map((info) => info?.bytes ?? average ?? 200_000);
+    const texts = pages.flatMap((page, i): Array<TextRecord | null> => recognized[i] ?? (isSpread(page) ? [null, null] : [null]));
+    const { figures } = book.text;
+    const ready = (text ? texts : all).every(Boolean);
+    const sizes = text
+      ? texts.map((record) => (record ? textBytes(record.items, figures) : 4000))
+      : all.map((info) => info?.bytes ?? average ?? 200_000);
+    const words = (): Set<string> => vocabularyOf(texts.map((record) => record?.items ?? []));
+    const overhead = text ? TEXT_FILE_OVERHEAD : undefined;
+    const fileTitle = text ? `${title} tekst` : title;
     const starts = cutStarts(pages);
     renderCuts(starts, all.length);
-    const plan = planParts(sizes, split, starts);
+    const plan = planParts(sizes, split, starts, overhead);
     const sent = new Set(book.sent);
     partsTitle.textContent = plan.length === 1 ? 'Plik' : `Pliki: ${plan.length}`;
 
-    const heaviest = Math.max(0, ...plan.map((range) => partBytes(sizes, range)));
+    const heaviest = Math.max(0, ...plan.map((range) => partBytes(sizes, range, overhead)));
     const tooBig = split.mode === 'size' && heaviest > split.megabytes * 1e6;
     warning.hidden = heaviest < HEAVY_BYTES && !tooBig;
     warning.textContent = tooBig
-      ? 'Pojedyncza strona jest cięższa niż limit. Zwiększ limit albo zmniejsz jakość w filtrach.'
+      ? text
+        ? 'Limit jest za mały: same czcionki w pliku zajmują około 0,4 MB. Zwiększ limit.'
+        : 'Pojedyncza strona jest cięższa niż limit. Zwiększ limit albo zmniejsz jakość w filtrach.'
       : `Plik ma ponad ${formatBytes(HEAVY_BYTES)}. Udostępnianie takiego pliku zużywa dużo pamięci telefonu, bezpieczniej podzielić książkę na części.`;
 
     parts.replaceChildren(
       partList(
         plan.map((range, i): PartView => {
-          const key = `${range.from}-${range.to}`;
-          const about = ready ? '' : 'około ';
+          const key = `${text ? 'tekst ' : ''}${range.from}-${range.to}`;
+          const about = ready && !text ? '' : 'około ';
           return {
             label: partLabel(title, i, plan.length),
-            fileName: partFileName(title, i, plan.length, range, all.length, names),
-            info: `${range.from === range.to ? `Strona ${range.from}` : `Strony ${range.from}–${range.to}`}, ${about}${formatBytes(partBytes(sizes, range))}`,
+            fileName: partFileName(fileTitle, i, plan.length, range, all.length, names),
+            info: `${range.from === range.to ? `Strona ${range.from}` : `Strony ${range.from}–${range.to}`}, ${about}${formatBytes(partBytes(sizes, range, overhead))}`,
             ready,
             build: async () => {
+              if (text) {
+                const items = texts.slice(range.from - 1, range.to).map((record) => record!.items);
+                return buildTextPdf(partLabel(title, i, plan.length), range.from, mendBreaks(items, words()), figures);
+              }
               const infos = all.slice(range.from - 1, range.to) as RenderInfo[];
               const images = await getRenders(infos.map((info) => info.id));
               return buildPdf(
@@ -206,6 +359,171 @@ export function exportView(bookId: string, go: (hash: string, replace?: boolean)
     await setCuts(bookId, new Map([[page.id, page.cuts]])).catch((error) => toast(errorText(error)));
   }
 
+  /* ---------- Ponowne zdjęcia ---------- */
+
+  const placeText = (page: PageMeta): string => numbersText(numberPages(pages)[pages.findIndex(({ id }) => id === page.id)]!);
+
+  function renderRetakes(): void {
+    const waiting = retakes.filter(({ id }) => !unplaced.has(id));
+    const shown = replaced.filter(({ next }) => pages.some(({ id }) => id === next.id));
+    retakeBox.hidden = retakes.length === 0 && shown.length === 0;
+    retakeBox.replaceChildren(
+      ...(waiting.length === 0
+        ? []
+        : fitting
+          ? [h('p', {}, `Rozpoznaję, których stron dotyczą nowe zdjęcia (${waiting.length}).`)]
+          : [
+              h('p', {}, `Na dopasowanie czeka ${photosText(waiting.length)}.`),
+              h('button', { type: 'button', class: 'button primary', disabled: running !== null, onclick: () => void fitRetakes() }, 'Dopasuj nowe zdjęcia'),
+            ]),
+      ...(shown.length === 0
+        ? []
+        : [
+            h('h3', {}, 'Podmienione strony'),
+            h(
+              'ul',
+              {},
+              ...shown.map((change) =>
+                h(
+                  'li',
+                  {},
+                  h('button', { type: 'button', class: 'link', onclick: () => go(`${base}/${change.next.id}`) }, `${isSpread(change.next) ? 'Strony' : 'Strona'} ${placeText(change.next)}`),
+                  h('button', { type: 'button', class: 'button quiet', disabled: running !== null, 'aria-label': `Cofnij podmianę strony ${placeText(change.next)}`, onclick: () => void undoReplace(change) }, 'Cofnij'),
+                ),
+              ),
+            ),
+          ]),
+      ...retakes.filter(({ id }) => unplaced.has(id)).map(renderUnplaced),
+    );
+  }
+
+  /** Zdjęcie, którego miejsca nie da się ustalić z pewnością: pytamy zamiast zgadywać. */
+  function renderUnplaced(retake: PageMeta): HTMLElement {
+    const { guesses, thumb } = unplaced.get(retake.id)!;
+    const number = numberInput(1, countPages(pages), 1);
+    number.value = '';
+    const choose = (action: () => Promise<void>): void => void settle(action);
+    return h(
+      'div',
+      { class: 'retake' },
+      h('p', {}, isSpread(retake) ? 'Nie mam pewności, które strony są na tym zdjęciu. Wskaż je:' : 'Nie mam pewności, która strona jest na tym zdjęciu. Wskaż ją:'),
+      thumb && h('img', { src: thumb, alt: 'Ponowne zdjęcie', style: `transform: rotate(${retake.rotation}deg)` }),
+      h(
+        'div',
+        { class: 'chips' },
+        ...guesses
+          .filter((page) => pages.some(({ id }) => id === page.id))
+          .map((page) => h('button', { type: 'button', class: 'chip', onclick: () => choose(() => replace(page, retake)) }, placeText(page))),
+      ),
+      h(
+        'form',
+        {
+          class: 'chips',
+          onsubmit: (event: Event) => {
+            event.preventDefault();
+            const at = numberPages(pages).findIndex(({ from, to }) => number.valueAsNumber >= from && number.valueAsNumber <= to);
+            const page = pages[at];
+            if (!page) return;
+            if (isSpread(page) !== isSpread(retake)) {
+              toast(isSpread(page) ? 'W książce to miejsce zajmuje zdjęcie dwóch stron. Sfotografuj ponownie obie strony naraz.' : 'W książce to miejsce zajmuje zdjęcie jednej strony. Sfotografuj ponownie tylko tę stronę.');
+              return;
+            }
+            choose(() => replace(page, retake));
+          },
+        },
+        'Inna strona',
+        number,
+        h('button', { type: 'submit', class: 'button quiet' }, 'Podmień'),
+      ),
+      h(
+        'div',
+        { class: 'chips' },
+        h('button', { type: 'button', class: 'button quiet', onclick: () => choose(() => keepRetake(bookId, retake.id)) }, 'Dodaj jako nową stronę na końcu'),
+        h('button', { type: 'button', class: 'button quiet', onclick: () => choose(() => trashPages(bookId, [retake.id])) }, 'Do kosza'),
+      ),
+    );
+  }
+
+  async function replace(old: PageMeta, next: PageMeta): Promise<void> {
+    await replacePage(bookId, old.id, next.id);
+    // Drugie zdjęcie tej samej strony: cofnięcie ma przywrócić to sprzed całej serii.
+    const earlier = replaced.find((change) => change.next.id === old.id);
+    replaced = [...replaced.filter((change) => change !== earlier), { old: earlier?.old ?? old, next }];
+  }
+
+  const undoReplace = ({ old, next }: { old: PageMeta; next: PageMeta }): Promise<void> => settle(() => replacePage(bookId, next.id, old.id));
+
+  async function settle(action: () => Promise<void>): Promise<void> {
+    if (running) return;
+    try {
+      await action();
+    } catch (error) {
+      toast(errorText(error));
+    }
+    await reload();
+  }
+
+  /** Czyta strony z bazy od nowa po podmianie zdjęć. */
+  async function reload(): Promise<void> {
+    if (!book) return;
+    const all = await listPages(bookId);
+    retakes = all.filter((page) => page.retake);
+    pages = all.filter((page) => !page.retake);
+    for (const [id, { thumb }] of unplaced) {
+      if (retakes.some((page) => page.id === id)) continue;
+      if (thumb) URL.revokeObjectURL(thumb);
+      unplaced.delete(id);
+    }
+    [prepared, recognized] = await Promise.all([readPrepared(book, pages), readRecognized(book, pages)]);
+    if (alive) renderAll();
+  }
+
+  async function addRetakes(files: File[]): Promise<void> {
+    if (!book || running) return;
+    await startJob(book, (b, onProgress, signal) => importFiles(b, files, onProgress, signal, true));
+    if (!alive) return;
+    await reload();
+    await fitRetakes();
+  }
+
+  let fitting = false;
+  /** Czyta nowe zdjęcia i każde wstawia na miejsce strony, którą pokazuje. */
+  async function fitRetakes(): Promise<void> {
+    const waiting = retakes.filter(({ id }) => !unplaced.has(id));
+    if (!book || running || waiting.length === 0) return;
+    const controller = (running = new AbortController());
+    const release = keepAwake();
+    fitting = true;
+    startedAt = Date.now();
+    startedWith = 0;
+    renderAll();
+    try {
+      await recognize(book, waiting, () => undefined, controller.signal);
+      if (controller.signal.aborted) return;
+      const texts = await readTexts(bookId);
+      const thumbs = await getThumbs(waiting.map(({ id }) => id));
+      for (const retake of waiting) {
+        const { target, guesses } = placeRetake(retake, pages, texts);
+        if (target) {
+          await replace(target, retake);
+          // Kolejne zdjęcie tej samej strony ma zastąpić już to nowe.
+          pages = pages.map((page) => (page === target ? { ...retake, order: target.order, cuts: target.cuts, retake: false } : page));
+        } else {
+          const thumb = thumbs.get(retake.id);
+          unplaced.set(retake.id, { guesses, thumb: thumb ? URL.createObjectURL(thumb) : null });
+        }
+      }
+    } catch (error) {
+      toast(errorText(error), { sticky: true });
+    } finally {
+      release();
+      running = null;
+      fitting = false;
+      void stopEngine();
+      if (alive) await reload();
+    }
+  }
+
   /* ---------- Przygotowanie stron ---------- */
 
   async function toggle(): Promise<void> {
@@ -216,16 +534,22 @@ export function exportView(bookId: string, go: (hash: string, replace?: boolean)
     if (!book) return;
     const controller = (running = new AbortController());
     const release = keepAwake();
+    const text = isText();
+    startedAt = Date.now();
+    startedWith = recognized.filter(Boolean).length;
     renderStatus();
     try {
-      await prepare(book, pages, (done) => alive && renderStatus(done), controller.signal);
+      if (text) await recognize(book, pages, (done) => alive && renderStatus(done), controller.signal);
+      else await prepare(book, pages, (done) => alive && renderStatus(done), controller.signal);
     } catch (error) {
       toast(errorText(error), { sticky: true });
     } finally {
       release();
       running = null;
+      if (text) void stopEngine();
       if (alive && book) {
-        prepared = await readPrepared(book, pages);
+        if (text) recognized = await readRecognized(book, pages);
+        else prepared = await readPrepared(book, pages);
         renderStatus();
         renderParts();
       }
@@ -233,8 +557,10 @@ export function exportView(bookId: string, go: (hash: string, replace?: boolean)
   }
 
   async function clear(): Promise<void> {
-    await clearRenders(bookId).catch((error) => toast(errorText(error)));
-    prepared = pages.map(() => null);
+    const text = isText();
+    await (text ? clearTexts : clearRenders)(bookId).catch((error) => toast(errorText(error)));
+    if (text) recognized = pages.map(() => null);
+    else prepared = pages.map(() => null);
     renderStatus();
     renderParts();
   }
@@ -247,13 +573,14 @@ export function exportView(bookId: string, go: (hash: string, replace?: boolean)
       if (!alive) return;
       if (!nextBook || nextPages.length === 0) return go(nextBook ? base : '#/', true);
       book = nextBook;
-      pages = nextPages;
+      pages = nextPages.filter((page) => !page.retake);
+      retakes = nextPages.filter((page) => page.retake);
       document.title = `PDF – ${book.title}`;
-      prepared = await readPrepared(book, pages);
+      [prepared, recognized] = await Promise.all([readPrepared(book, pages), readRecognized(book, pages)]);
       splitting.set(book.split);
       naming.set(book.naming, book.title);
-      renderStatus();
-      renderParts();
+      renderAll();
+      void fitRetakes();
       if (prepared.some((p) => p === null)) {
         average = await averagePageBytes(book, pages, estimating.signal).catch(() => null);
         if (alive && !running) {
@@ -266,6 +593,7 @@ export function exportView(bookId: string, go: (hash: string, replace?: boolean)
       alive = false;
       running?.abort();
       estimating.abort();
+      for (const { thumb } of unplaced.values()) if (thumb) URL.revokeObjectURL(thumb);
     },
   };
 }

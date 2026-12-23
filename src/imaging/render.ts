@@ -1,6 +1,7 @@
 import { detectOutline } from '../vision/detect';
 import { splitChannels, type Gray } from '../vision/gray';
 import { bendAt, estimateBend, estimateSkew, type Bend } from '../vision/lines';
+import { estimateCurl, shiftAt } from './curl';
 import type { Filters, Output } from './filters';
 import { distance, fullFrame, pageQuads, warpPage, type Outline, type Quad, type Raster } from './geometry';
 import { applyTone } from './tone';
@@ -21,6 +22,8 @@ export interface RenderedPage {
 }
 
 const DETECT_EDGE = 640;
+/** Rozmiar kopii, na której śledzimy wiersze: litery muszą być jeszcze rozdzielne. */
+const CURL_EDGE = 1100;
 
 /** Wykrywa obrys na zmniejszonej kopii zdjęcia. */
 export function findOutline(pixels: ImageData, spread: boolean): { outline: Outline; found: boolean } {
@@ -57,8 +60,24 @@ function toRaster({ data, width, height }: ImageData, color: boolean): Raster {
   return { data: out, width, height, channels: 1 };
 }
 
+type Shape = Pick<RenderOptions, 'spread' | 'outline' | 'filters' | 'output'>;
+
 /** Zdjęcie -> jedna lub dwie gotowe strony. */
 export function renderPhoto(pixels: ImageData, options: RenderOptions): RenderedPage[] {
+  return flattenPhoto(pixels, options, options.filters.mode === 'color').map(({ flat, border }) => ({
+    after: frame(applyTone(flat, options.filters), border),
+    before: options.before ? frame(flat, border) : null,
+  }));
+}
+
+export interface FlatPage {
+  /** Wyprostowana strona bez filtrów i marginesu. */
+  flat: Raster;
+  border: number;
+}
+
+/** Sama geometria: rozcięcie, prostowanie i przycięcie. */
+export function flattenPhoto(pixels: ImageData, options: Shape, color: boolean, enlarge = 1): FlatPage[] {
   const { filters, output, spread } = options;
   let outline = options.outline ?? findOutline(pixels, spread).outline;
   if (!filters.straighten) {
@@ -66,22 +85,22 @@ export function renderPhoto(pixels: ImageData, options: RenderOptions): Rendered
     const spine = outline.length === 6 ? (outline[1]!.x + outline[4]!.x) / 2 : 0.5;
     outline = fullFrame(spread, spine);
   }
-  const source = toRaster(pixels, filters.mode === 'color');
+  const source = toRaster(pixels, color);
   const quads = pageQuads(outline, pixels.width, pixels.height);
   return quads.map((quad, index) => {
     const spineSide = quads.length === 1 ? 'none' : index === 0 ? 'right' : 'left';
-    return renderPage(source, quad, spineSide, filters, output, options.before);
+    return flattenPage(source, quad, spineSide, filters, output, enlarge);
   });
 }
 
-function renderPage(
+function flattenPage(
   source: Raster,
   quad: Quad,
   spineSide: 'left' | 'right' | 'none',
   filters: Filters,
   output: Output,
-  wantBefore: boolean,
-): RenderedPage {
+  enlarge: number,
+): FlatPage {
   const trim = filters.straighten ? 0.006 : 0;
   const gutter = filters.gutter / 100;
   const insetLeft = spineSide === 'left' ? gutter : trim;
@@ -89,8 +108,8 @@ function renderPage(
   const naturalWidth = ((distance(quad[0], quad[1]) + distance(quad[3], quad[2])) / 2) * (1 - insetLeft - insetRight);
   const naturalHeight = ((distance(quad[0], quad[3]) + distance(quad[1], quad[2])) / 2) * (1 - 2 * trim);
   const margin = filters.margin / 100;
-  // Margines mieści się w zadanym rozmiarze; zdjęcia nie są powiększane ponad to, co widział aparat.
-  const scale = Math.min(1, (output.longEdge * (1 - 2 * margin)) / Math.max(naturalWidth, naturalHeight));
+  // Margines mieści się w zadanym rozmiarze; bez `enlarge` zdjęcia nie są powiększane ponad to, co widział aparat.
+  const scale = Math.min(enlarge, (output.longEdge * (1 - 2 * margin)) / Math.max(naturalWidth, naturalHeight));
   const width = Math.max(16, Math.round(naturalWidth * scale));
   const height = Math.max(16, Math.round(naturalHeight * scale));
   const base = { quad, insetLeft, insetRight, insetY: trim };
@@ -106,22 +125,25 @@ function renderPage(
   // Wygięcie zawyża zmierzony przechył, więc po wyprostowaniu łuku mierzymy resztę jeszcze raz.
   if (bend && filters.deskew) skew += estimateSkew(look(skew, bend));
 
-  const flat = warpPage(source, { ...base, width, height, skew, bend: bend ? (u) => bendAt(bend, u) : undefined });
+  const straight = { skew, bend: bend ? (u: number) => bendAt(bend, u) : undefined };
+  // Reszta wygięcia: inna u góry i u dołu strony albo niewidoczna wcześniej przez dużą rycinę.
+  const fine = Math.min(1, CURL_EDGE / Math.max(width, height));
+  const curl = filters.unbend
+    ? estimateCurl(toGray(warpPage(source, { ...base, ...straight, width: Math.round(width * fine), height: Math.round(height * fine) })))
+    : null;
+  const flat = warpPage(source, { ...base, ...straight, width, height, curl: curl ? (u, v) => shiftAt(curl, u, v) : undefined });
   const border = Math.round(Math.max(width, height) * margin);
-  return {
-    after: frame(applyTone(flat, filters), border),
-    before: wantBefore ? frame(flat, border) : null,
-  };
+  return { flat, border };
 }
 
-function toGray({ data, width, height, channels }: Raster): Gray {
+export function toGray({ data, width, height, channels }: Raster): Gray {
   if (channels === 1) return { data, width, height };
   const out = new Uint8ClampedArray(width * height);
   for (let i = 0, p = 0; i < out.length; i++, p += 3) out[i] = (data[p]! + data[p + 1]! * 2 + data[p + 2]!) >> 2;
   return { data: out, width, height };
 }
 
-function frame({ data, width, height, channels }: Raster, border: number): Raster {
+export function frame({ data, width, height, channels }: Raster, border: number): Raster {
   if (border === 0) return { data: new Uint8ClampedArray(data), width, height, channels };
   const w = width + 2 * border;
   const h = height + 2 * border;

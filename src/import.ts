@@ -28,6 +28,7 @@ async function addAll(
   sources: Source[],
   onProgress: (progress: Progress) => void,
   signal: AbortSignal,
+  retake = false,
 ): Promise<ImportResult> {
   const { profile: single } = QUALITY[book.quality];
   const profile = book.capture === 'spread' ? spreadProfile(single) : single;
@@ -43,7 +44,7 @@ async function addAll(
       const source = sources[i]!;
       try {
         const image = await processImage(await source.load(), profile);
-        await addPage(book.id, image, source.name, { done: i + 1, total, lastName: source.name });
+        await addPage(book.id, image, source.name, { done: i + 1, total, lastName: source.name }, null, retake);
         result.added++;
       } catch (error) {
         if (error instanceof DOMException && error.name === 'QuotaExceededError') {
@@ -75,12 +76,14 @@ export const importFiles = (
   files: File[],
   onProgress: (progress: Progress) => void,
   signal: AbortSignal,
+  retake = false,
 ): Promise<ImportResult> =>
   addAll(
     book,
     inOrder(files).map((file) => ({ name: file.name, load: () => file })),
     onProgress,
     signal,
+    retake,
   );
 
 /** Sztuczne strony z polskim tekstem: test dużej sesji bez fotografowania setek kartek. */

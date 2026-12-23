@@ -2,3 +2,4 @@ node_modules
 dist
 *.log
 tests/out
+public/ocr
