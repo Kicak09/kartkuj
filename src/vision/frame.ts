@@ -1,6 +1,6 @@
 import { pageQuads, warpPage, type Outline, type Quad } from '../imaging/geometry';
-import { detectOutline } from './detect';
-import { histogramOf, percentile, shrink, splitChannels, type Gray, type Pixels } from './gray';
+import { detectPage } from './detect';
+import { closeText, histogramOf, percentile, shrink, splitChannels, type Gray, type Pixels } from './gray';
 import { estimateBend } from './lines';
 
 /** Pomiary jednej klatki podglądu. Wszystkie bramki automatu opierają się wyłącznie na nich. */
@@ -33,11 +33,19 @@ export interface Metrics {
 const PRINT_WIDTH = 72;
 const PRINT_HEIGHT = 54;
 
+/** Odcisk stron wyprostowanych do obrysu i sam kadr, na wypadek gdyby obrys się zmienił. */
+interface Prints {
+  page: Float32Array;
+  luma: Gray;
+  /** Obrys jest pewny, więc wystarczy porównać same strony. */
+  sure: boolean;
+}
+
 /** Pamięta poprzednią klatkę i odcisk ostatnio zapisanej strony. */
 export class FrameAnalyser {
-  private previous: Gray[] | null = null;
-  private latest: Float32Array | null = null;
-  private saved: Float32Array | null = null;
+  private previous: { pages: Gray[]; frame: Gray } | null = null;
+  private latest: Prints | null = null;
+  private saved: (Prints & { frame: Float32Array }) | null = null;
   private curvature = 0;
 
   /**
@@ -45,8 +53,8 @@ export class FrameAnalyser {
    * @param crops wycinki w pełnej rozdzielczości, bo rozmycia liter nie widać na zmniejszeniu
    */
   analyse(small: Pixels, crops: Pixels[], spread: boolean): Metrics {
-    const { luma, paper } = splitChannels(small);
-    const detection = detectOutline([paper, luma], spread);
+    const { luma } = splitChannels(small);
+    const detection = detectPage(small, spread);
     const quads = pageQuads(detection.outline, luma.width, luma.height);
     const pages = quads.map((quad) => flatten(luma, quad));
 
@@ -60,14 +68,14 @@ export class FrameAnalyser {
       size += page.data.length;
     }
 
-    const motion = this.motion(pages);
+    const motion = this.motion(pages, luma);
     // Pomiar zgięcia jest najdroższy, a w ruchu i tak nic nie znaczy.
     if (motion < 6) {
       this.curvature = 100 * Math.max(...pages.map((page, i) => bendOf(page, spread ? (i === 0 ? 'right' : 'left') : null)));
     }
     const focus = crops.map(measureFocus).sort((a, b) => b.contrast - a.contrast);
     const text = focus.filter((f) => f.contrast > focus[0]!.contrast * 0.6);
-    this.latest = fingerprint(luma, spread ? [quads[0]!, quads[1]!] : quads);
+    this.latest = { page: fingerprint(luma, spread ? [quads[0]!, quads[1]!] : quads), luma, sure: detection.found && detection.cornersVisible };
     return {
       outline: detection.outline,
       found: detection.found,
@@ -81,13 +89,20 @@ export class FrameAnalyser {
       motion,
       hand: Math.max(...quads.map((quad) => handOn(small, quad))),
       curvature: this.curvature,
-      similarity: this.saved && similarity(this.latest, this.saved),
+      similarity: this.saved && this.likeSaved(this.latest),
     };
   }
 
   /** Zapamiętuje bieżącą stronę jako zapisaną, żeby nie zrobić jej drugi raz. */
   remember(): void {
-    this.saved = this.latest;
+    this.saved = this.latest && { ...this.latest, frame: frameprint(this.latest.luma) };
+  }
+
+  private likeSaved({ page, luma, sure }: Prints): number {
+    const saved = this.saved!;
+    const pages = similarity(page, saved.page);
+    // Bez pewnego obrysu strona mogła zostać wycięta inaczej niż poprzednio: porównujemy jeszcze środki kadrów.
+    return (sure && saved.sure) || pages > SURELY_SAME ? pages : Math.max(pages, similarity(frameprint(luma), saved.frame));
   }
 
   forget(): void {
@@ -97,18 +112,23 @@ export class FrameAnalyser {
   /**
    * Telefon w ręku zawsze trochę pływa, więc porównujemy strony wyprostowane do wykrytego obrysu, a nie całe kadry:
    * przesunięcie, obrót i zbliżenie telefonu wtedy znikają, a dłoń i przewracana kartka zostają.
+   * Gdy brzegi kartki ledwo widać, obrys skacze z klatki na klatkę; wtedy prawdę mówi porównanie całych kadrów.
    */
-  private motion(pages: Gray[]): number {
-    const now = pages.map((page) => shrink(page, MOTION_WIDTH, MOTION_HEIGHT));
+  private motion(pages: Gray[], luma: Gray): number {
+    const now = { pages: pages.map((page) => shrink(page, MOTION_WIDTH, MOTION_HEIGHT)), frame: shrink(luma, FRAME_WIDTH, Math.round((FRAME_WIDTH * luma.height) / luma.width)) };
     const before = this.previous;
     this.previous = now;
-    if (before?.length !== now.length) return 100;
-    return Math.min(100, Math.max(...now.map((page, i) => difference(page, before[i]!))));
+    if (before?.pages.length !== now.pages.length || before.frame.height !== now.frame.height) return 100;
+    const pagesMoved = Math.max(...now.pages.map((page, i) => difference(page, before.pages[i]!)));
+    return Math.min(100, pagesMoved < SURELY_STILL ? pagesMoved : Math.min(pagesMoved, difference(now.frame, before.frame)));
   }
 }
 
 const MOTION_WIDTH = 50;
 const MOTION_HEIGHT = 70;
+const FRAME_WIDTH = 60;
+const SURELY_STILL = 2.5;
+const SURELY_SAME = 0.8;
 
 /** Średnia różnica przy najlepszym przesunięciu o najwyżej 2 pola, bo obrys bywa wykryty z małym błędem. */
 function difference(now: Gray, before: Gray): number {
@@ -233,7 +253,11 @@ function fingerprint(luma: Gray, quads: Quad[]): Float32Array {
       { ...luma, channels: 1 },
       { quad, width: width * 3, height: PRINT_HEIGHT * 3, skew: 0, insetLeft: 0.06, insetRight: 0.06, insetY: 0.04 },
     );
-    const cells = shrink(page, width, PRINT_HEIGHT);
+    // Samo pismo: plamy, cień grzbietu i pożółkły papier są takie same na każdej stronie zeszytu.
+    const flat: Gray = { data: page.data, width: page.width, height: page.height };
+    const paper = closeText(flat, 4);
+    const ink: Gray = { ...flat, data: flat.data.map((v, i) => paper.data[i]! - v) };
+    const cells = shrink(ink, width, PRINT_HEIGHT);
     for (let y = 0; y < PRINT_HEIGHT; y++) {
       for (let x = 0; x < width; x++) {
         // Odejmujemy średnią okolicy: zostaje układ druku, znikają cienie.
@@ -251,6 +275,13 @@ function fingerprint(luma: Gray, quads: Quad[]): Float32Array {
   });
   return out;
 }
+
+/** Odcisk środka kadru. Bez brzegów, bo blat i krawędzie książki są na każdym zdjęciu takie same. */
+const frameprint = (luma: Gray): Float32Array => {
+  const [left, right] = [luma.width * 0.18, luma.width * 0.82];
+  const [top, bottom] = [luma.height * 0.18, luma.height * 0.82];
+  return fingerprint(luma, [[{ x: left, y: top }, { x: right, y: top }, { x: right, y: bottom }, { x: left, y: bottom }]]);
+};
 
 /** Korelacja odcisków przy najlepszym przesunięciu o najwyżej 2 pola. */
 function similarity(a: Float32Array, b: Float32Array): number {

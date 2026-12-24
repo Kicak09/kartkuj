@@ -26,6 +26,41 @@ export function splitChannels({ data, width, height }: Pixels): { luma: Gray; pa
   return { luma: { data: luma, width, height }, paper: { data: paper, width, height } };
 }
 
+/**
+ * Podobieństwo koloru do papieru ze środka kadru: 255 = taki sam. Odcina stare, pożółkłe kartki od drewna, koca
+ * i jasnego blatu, których jasność jest podobna. Odcień liczy się mocniej niż jasność, bo światło pada nierówno.
+ */
+export function likeCentre({ data, width, height }: Pixels, edge = 320): Gray {
+  const planes = [0, 1, 2].map((c) => {
+    const plane = new Uint8ClampedArray(width * height);
+    for (let i = 0; i < plane.length; i++) plane[i] = data[i * 4 + c]!;
+    // Najpierw znika pismo i kratka, potem słoje drewna i splot materiału.
+    return blur(closeText(shrinkTo({ data: plane, width, height }, edge), 3), 2);
+  }) as [Gray, Gray, Gray];
+  const { width: w, height: h } = planes[0];
+  const n = w * h;
+  const features = [new Float32Array(n), new Float32Array(n), new Float32Array(n)] as const;
+  for (let i = 0; i < n; i++) {
+    const [r, g, b] = planes.map((plane) => Math.log(plane.data[i]! + 12)) as [number, number, number];
+    features[0][i] = r - g;
+    features[1][i] = g - b;
+    features[2][i] = (r + g + b) / 3;
+  }
+  const centre = features.map((feature) => {
+    const values: number[] = [];
+    for (let y = Math.round(h * 0.25); y < h * 0.75; y += 2) {
+      for (let x = Math.round(w * 0.25); x < w * 0.75; x += 2) if (Math.abs(x / w - 0.5) > 0.08) values.push(feature[y * w + x]!);
+    }
+    return values.sort((a, b) => a - b)[values.length >> 1]!;
+  });
+  const out = new Uint8ClampedArray(n);
+  for (let i = 0; i < n; i++) {
+    const hue = Math.hypot(features[0][i]! - centre[0]!, features[1][i]! - centre[1]!);
+    out[i] = 255 - 255 * Math.min(1, Math.hypot(hue * 3, (features[2][i]! - centre[2]!) * 0.8));
+  }
+  return { data: out, width: w, height: h };
+}
+
 /** Zmniejsza do podanych wymiarów przez uśrednianie pól. */
 export function shrink(source: Gray, width: number, height: number): Gray {
   const { data, width: sw, height: sh } = source;

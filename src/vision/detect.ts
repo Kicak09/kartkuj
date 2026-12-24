@@ -1,5 +1,5 @@
 import { fullFrame, type Outline, type Point, type Quad } from '../imaging/geometry';
-import { blur, closeRows, closeText, histogramOf, otsu, percentile, shrinkTo, type Gray } from './gray';
+import { blur, closeRows, closeText, histogramOf, likeCentre, otsu, percentile, shrinkTo, splitChannels, type Gray, type Pixels } from './gray';
 
 const WORK_EDGE = 320;
 
@@ -22,18 +22,34 @@ interface Candidate {
   score: number;
 }
 
+/** Tak pewny obrys nie potrzebuje już drugiego zdania. */
+const CLEAR = 0.85;
+/** Kanał koloru papieru wygrywa dopiero wtedy, gdy zwykłe kanały dają słabszy obrys: ma mniej dokładne brzegi. */
+const COLOUR_TRUST = 0.88;
+
+export function detectPage(pixels: Pixels, spread: boolean): Detection {
+  const { paper, luma } = splitChannels(pixels);
+  return detectOutline([paper, luma], () => likeCentre(pixels, WORK_EDGE), spread);
+}
+
 /**
  * Szuka jasnej kartki na ciemniejszym tle, osobno w każdym z podanych kanałów, i wybiera najpewniejszy wynik.
+ * `colour`: podobieństwo do papieru ze środka kadru, dla starych kartek na blacie o podobnej jasności.
  * Kanał "papierowości" odcina biały papier od kolorowego blatu, jasność - pożółkły papier od ciemnego.
  */
-export function detectOutline(channels: Gray[], spread: boolean): Detection {
+function detectOutline(channels: Gray[], colour: () => Gray, spread: boolean): Detection {
   const views = channels.map((channel) => shrinkTo(channel, WORK_EDGE));
   const small = views[0]!;
   const { width, height } = small;
   const total = width * height;
 
   let best: Candidate | null = null;
-  for (const view of views) {
+  for (const pass of [...views, colour]) {
+    const extra = typeof pass === 'function';
+    // Kosztowny kanał koloru tylko wtedy, gdy zwykłe zawodzą.
+    if (extra && best && best.score >= CLEAR) break;
+    const view = extra ? pass() : pass;
+    const trust = extra ? COLOUR_TRUST : 1;
     const clean = blur(closeText(view, 4), 1);
     const edges = gradient(clean);
     const histogram = histogramOf(clean);
@@ -46,7 +62,7 @@ export function detectOutline(channels: Gray[], spread: boolean): Detection {
       if (!mask) continue;
       const quad = fitQuad(mask, width, height);
       if (!quad) continue;
-      const score = rate(quad, mask, edges, width, height);
+      const score = trust * rate(quad, mask, edges, width, height);
       if (score > 0 && (!best || score > best.score)) best = { quad, mask, score };
     }
   }
@@ -277,7 +293,8 @@ function rate(quad: Quad, mask: Uint8Array, edges: Float32Array, width: number, 
       for (let d = -3; d <= 3; d++) {
         const x = Math.round(p.x + (nx / norm) * d);
         const y = Math.round(p.y + (ny / norm) * d);
-        if (x >= 0 && y >= 0 && x < width && y < height) strongest = Math.max(strongest, edges[y * width + x]!);
+        // Brzeg samego kadru to nie brzeg kartki.
+        if (x >= 3 && y >= 3 && x < width - 3 && y < height - 3) strongest = Math.max(strongest, edges[y * width + x]!);
       }
       samples++;
       if (strongest > 14) supported++;

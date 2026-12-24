@@ -4,6 +4,9 @@ import { chromium } from 'playwright-core';
 import { preview } from 'vite';
 
 const OUT = 'tests/out';
+/** Film z kartką co 4 s: node tests/film.mjs … 1 1.12 4 i TEMPO=4. */
+const PACE = Number(process.env.TEMPO ?? 2);
+const [LEAST, MOST] = PACE === 2 ? [7, 9] : [Math.floor(15 / PACE), Math.ceil(15 / PACE) + 1];
 const PORT = Number(process.env.PORT ?? 4198);
 mkdirSync(OUT, { recursive: true });
 const server = await preview({ preview: { port: PORT, strictPort: true } });
@@ -47,7 +50,7 @@ for (const [label, size, removePhoto] of [['telefon poziomo', { width: 844, heig
   await page.waitForTimeout(15000 - (Date.now() - first));
   const log = await page.evaluate(() => window.log);
   const count = await shots();
-  check(`${label}: kartka co 2 s, 7-9 zdjęć w 15 s`, count >= 7 && count <= 9, `${count}`);
+  check(`${label}: kartka co ${PACE} s, ${LEAST}-${MOST} zdjęć w 15 s`, count >= LEAST && count <= MOST, `${count}`);
   if (process.env.LOG) console.log(log.map(([t, s]) => `   ${t} ${s}`).join('\n'));
   await page.getByRole('button', { name: 'Ustawienia aparatu' }).click();
   await page.waitForTimeout(600);

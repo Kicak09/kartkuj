@@ -1,5 +1,5 @@
-import { detectOutline } from '../vision/detect';
-import { splitChannels, type Gray } from '../vision/gray';
+import { detectPage } from '../vision/detect';
+import type { Gray } from '../vision/gray';
 import { bendAt, estimateBend, estimateSkew, type Bend } from '../vision/lines';
 import { estimateCurl, shiftAt } from './curl';
 import type { Filters, Output } from './filters';
@@ -40,8 +40,7 @@ export function findOutline(pixels: ImageData, spread: boolean): { outline: Outl
       small[o + 3] = 255;
     }
   }
-  const { paper, luma } = splitChannels({ data: small, width, height });
-  return detectOutline([paper, luma], spread);
+  return detectPage({ data: small, width, height }, spread);
 }
 
 function toRaster({ data, width, height }: ImageData, color: boolean): Raster {

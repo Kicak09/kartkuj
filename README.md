@@ -26,6 +26,7 @@ node tests/ksiazka.mjs /katalog                 # sztuczna książka o znanej tr
 TRUDNE=1 KSIAZKA=/katalog2 node tests/tekst.mjs  # trudne strony i ponowne zdjęcia (ksiazka.mjs /katalog2 trudne)
 KSIAZKA=/katalog node tests/tekst.mjs           # automat filtrów i OCR, z pomiarem błędu odczytu
 node tests/film.mjs /katalog /film.mjpeg 1       # film z telefonu trzymanego w ręku (0 = statyw, 2 = niespokojna ręka)
+node tests/zeszyt.mjs /katalog3                  # stary zeszyt bez wyraźnych rogów (film.mjs … 1 1.12 4, potem TEMPO=4)
 KAMERA=/film.mjpeg node tests/aparat.mjs        # aparat, z filmem zamiast kamery
 ```
 
